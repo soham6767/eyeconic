@@ -18,7 +18,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.css">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=2">
 </head>
 <body class="bg-background text-foreground min-h-screen flex flex-col">
 
@@ -167,6 +167,9 @@
           <a href="/" data-link data-nav-key="home" class="relative px-4 py-1.5 rounded-full text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all">
             <span>Home</span>
           </a>
+          <a href="/products?category=bestsellers" data-link data-nav-key="bestsellers" class="relative px-4 py-1.5 rounded-full text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all">
+            <span>Best Selling</span>
+          </a>
           <a href="/products?category=rings" data-link data-nav-key="rings" class="relative px-4 py-1.5 rounded-full text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all">
             <span>Rings</span>
           </a>
@@ -302,6 +305,11 @@
         <span>Home</span>
         <span class="mobile-nav-bar hidden absolute left-0 bottom-0 w-10 h-[2px] bg-primary"></span>
       </a>
+      <a href="/products?category=bestsellers" data-link data-mobile-nav-key="bestsellers" class="relative pb-2 text-muted hover:text-foreground flex items-center gap-2">
+        <i class="fas fa-star text-primary text-xs"></i>
+        <span>Best Selling</span>
+        <span class="mobile-nav-bar hidden absolute left-0 bottom-0 w-10 h-[2px] bg-primary"></span>
+      </a>
       <a href="/products?category=rings" data-link data-mobile-nav-key="rings" class="relative pb-2 text-muted hover:text-foreground">
         <span>Rings</span>
         <span class="mobile-nav-bar hidden absolute left-0 bottom-0 w-10 h-[2px] bg-primary"></span>
@@ -416,7 +424,7 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.js"></script>
-  <script src="/data.js"></script>
-  <script src="/app.js"></script>
+  <script src="/data.js?v=2"></script>
+  <script src="/app.js?v=2"></script>
 </body>
 </html>

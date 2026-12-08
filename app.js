@@ -7,6 +7,20 @@
     { code: "EYE10", minExclusive: 499, discountPercent: 10, label: "10% OFF on orders above ₹499" },
     { code: "EYE15", minExclusive: 799, discountPercent: 15, label: "15% OFF on orders above ₹799" }
   ];
+  const BESTSELLERS_SLUGS = [
+    "star-promise-necklace",
+    "red-stone-promise-ring",
+    "lily-charm-bracelet",
+    "silver-dolphin-pendant",
+    "honeybee-promise-necklace",
+    "star-double-layer-stainless-steel-bracelet",
+    "new-y2k-adjustable-ring-e",
+    "pink-teardrop-dainty-hanging-hoop",
+    "white-clover-dainty-hanging-hoop",
+    "y2k-bow-earring",
+    "rhinestone-bracelet-pink-stone",
+    "angel-heart-y2k-pendant"
+  ];
 
   const appMain = document.getElementById("app-main");
   let categoriesSwiper = null;
@@ -69,6 +83,15 @@
   }
 
   function getCategoryBySlug(slug) {
+    if (slug === "bestsellers") {
+      const heroProd = getProductBySlug("star-promise-necklace") || products[0];
+      return {
+        slug: "bestsellers",
+        name: "Best Selling",
+        subtitle: "Customer-favorite rings, necklaces, bracelets & men's picks from Eyeconic",
+        image: heroProd ? heroProd.image : ""
+      };
+    }
     if (mensCollectionCategory && slug === mensCollectionCategory.slug) {
       return mensCollectionCategory;
     }
@@ -270,9 +293,78 @@
       .join("");
 
     const mensCount = products.filter((p) => p.categories.includes("mens-accessories")).length;
-    const heroNecklace = getProductBySlug("star-promise-necklace") || products[0];
-    const heroRing = getProductBySlug("red-stone-promise-ring") || products[1];
-    const heroBracelet = getProductBySlug("lily-charm-bracelet") || products[2];
+
+    const bundleVibes = [
+      {
+        id: "minimal",
+        label: "Everyday Minimal",
+        slugs: ["star-promise-necklace", "red-stone-promise-ring", "lily-charm-bracelet"]
+      },
+      {
+        id: "mens",
+        label: "Men's Edit",
+        slugs: ["star-double-layer-stainless-steel-bracelet", "new-y2k-adjustable-ring-e", "silver-dolphin-pendant"]
+      },
+      {
+        id: "under99",
+        label: "Under ₹99 Steals",
+        slugs: ["rhinestone-bracelet-pink-stone", "y2k-bow-earring", "angel-heart-y2k-pendant"]
+      },
+      {
+        id: "party",
+        label: "Party Sparkle",
+        slugs: ["honeybee-promise-necklace", "pink-teardrop-dainty-hanging-hoop", "rhinestone-bracelet-white-stone"]
+      }
+    ];
+    let activeBundle = bundleVibes[0];
+
+    function getBundleProducts(bundle) {
+      return bundle.slugs
+        .map((slug, idx) => getProductBySlug(slug) || products[idx])
+        .filter(Boolean);
+    }
+
+    function getBundlePricing(bundle) {
+      const items = getBundleProducts(bundle);
+      const subtotal = items.reduce((sum, item) => sum + item.price, 0);
+      const discount = getCartDiscountSummary(subtotal, "");
+      return { items, subtotal, discount };
+    }
+
+    function renderBundleCardsHtml(bundle) {
+      const items = getBundleProducts(bundle);
+      return items
+        .map(
+          (item) => `
+            <a href="/products/${encodeURIComponent(item.slug)}" data-link class="group block rounded-xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-[0_12px_28px_rgba(30,14,17,0.3)] hover:-translate-y-1.5 transition-all duration-300">
+              <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5]">
+                <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+              </div>
+              <div class="p-2.5 sm:p-3.5 text-center bg-[#EEE2D4]">
+                <p class="text-[11px] sm:text-[13px] font-ibm-plex-sans font-medium text-[#32191D] truncate">${escapeHtml(item.name)}</p>
+                <p class="text-[11px] sm:text-[13px] font-inter font-semibold text-[#471D1F] mt-0.5">₹${item.price}</p>
+              </div>
+            </a>
+          `
+        )
+        .join("");
+    }
+
+    const initialBundlePricing = getBundlePricing(activeBundle);
+    const bundleTabsHtml = bundleVibes
+      .map((bundle, idx) => {
+        const isActive = idx === 0;
+        return `<button type="button" data-bundle-vibe="${bundle.id}" class="px-3.5 py-1.5 rounded-full text-xs font-ibm-plex-sans transition-all cursor-pointer ${isActive ? "bg-[#EEE2D4] text-[#32191D] font-semibold shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/40 hover:bg-[#EEE2D4]/20 hover:text-[#EEE2D4]"}">${escapeHtml(bundle.label)}</button>`;
+      })
+      .join("");
+    const initialBundleButtonText =
+      initialBundlePricing.discount.discountPercent > 0
+        ? `Add 3-Piece Bundle (₹${formatINR(initialBundlePricing.discount.finalTotal)} · ${initialBundlePricing.discount.discountPercent}% OFF)`
+        : `Add 3-Piece Bundle (₹${initialBundlePricing.subtotal})`;
+    const initialBundleNote =
+      initialBundlePricing.discount.discountPercent > 0
+        ? `Qualifies for direct ${initialBundlePricing.discount.discountPercent}% OFF (${initialBundlePricing.discount.effectiveCode})`
+        : "Complete 3-piece curated look";
 
     const offerRunwayGroupHtml = `
       <div class="offer-marquee-group gap-8 sm:gap-12 pr-8 sm:pr-12">
@@ -306,74 +398,8 @@
     `;
 
     appMain.innerHTML = `
-      <!-- Luxury Boutique Hero Banner -->
-      <section class="relative overflow-hidden border-b border-[#B09D8F]/20">
-        <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12 py-8 md:py-12">
-          <div class="relative rounded-2xl border border-[#B09D8F]/35 bg-gradient-to-br from-[#32191D] via-[#471D1F] to-[#59292B] p-6 sm:p-10 lg:p-12 shadow-[0_24px_60px_rgba(30,14,17,0.45)] overflow-hidden">
-            <div class="absolute -right-24 -top-24 w-80 h-80 rounded-full bg-[#D7C6B4]/10 blur-3xl pointer-events-none"></div>
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center relative z-10">
-              <div class="lg:col-span-6 text-center lg:text-left space-y-5">
-                <span class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#EEE2D4]/10 border border-[#B09D8F]/40 text-[#D7C6B4] text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em]">
-                  <span class="w-1.5 h-1.5 rounded-full bg-[#D7C6B4]"></span>
-                  Anti-Tarnish &amp; Everyday Jewels
-                </span>
-                <h1 class="font-urbanist font-medium text-[34px] sm:text-[44px] xl:text-[52px] text-[#EEE2D4] leading-[1.1] tracking-[-0.02em]">
-                  Everyday Sparkle, Unmistakably <span class="font-editorial italic text-[#D7C6B4]">Eyeconic.</span>
-                </h1>
-                <p class="font-ibm-plex-sans text-[14px] sm:text-[15px] text-[#D7C6B4]/90 max-w-xl mx-auto lg:mx-0 leading-relaxed">
-                  Your style, your sparkle. Discover jewellery that makes every outfit unforgettable - starting at just ₹99.
-                </p>
-                <div class="flex flex-wrap items-center justify-center lg:justify-start gap-3 pt-1">
-                  <a href="/products?category=necklaces" data-link class="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-[#EEE2D4] hover:bg-[#D7C6B4] text-[#32191D] text-xs font-ibm-plex-sans font-semibold uppercase tracking-[0.14em] shadow-lg transition-all">
-                    <span>Shop Necklaces</span>
-                    <i class="fas fa-arrow-right text-[10px]"></i>
-                  </a>
-                  <a href="/products?category=mens-accessories" data-link class="inline-flex items-center gap-2 px-6 py-3 rounded-full border border-[#B09D8F]/60 bg-[#EEE2D4]/5 hover:bg-[#EEE2D4]/15 text-[#EEE2D4] text-xs font-ibm-plex-sans font-semibold uppercase tracking-[0.14em] transition-all">
-                    <span>Men's Collection (${mensCount})</span>
-                  </a>
-                  <a href="/products?category=under-99" data-link class="inline-flex items-center gap-1.5 px-4 py-3 text-xs font-ibm-plex-sans font-medium text-[#D7C6B4] hover:text-[#EEE2D4] underline underline-offset-4">
-                    <span>Under ₹99/- Deals</span>
-                  </a>
-                </div>
-              </div>
-
-              <!-- Editorial Trio Showcase -->
-              <div class="lg:col-span-6 grid grid-cols-3 gap-3 sm:gap-4 items-end">
-                <a href="/products/${encodeURIComponent(heroNecklace.slug)}" data-link class="group block rounded-xl overflow-hidden border border-[#B09D8F]/40 bg-[#EEE2D4] shadow-xl hover:-translate-y-1.5 transition-transform duration-300">
-                  <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5]">
-                    <img src="${escapeHtml(heroNecklace.image)}" alt="${escapeHtml(heroNecklace.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
-                  </div>
-                  <div class="p-2.5 text-center bg-[#EEE2D4]">
-                    <p class="text-[11px] font-ibm-plex-sans font-medium text-[#32191D] truncate">${escapeHtml(heroNecklace.name)}</p>
-                    <p class="text-[11px] font-ibm-plex-sans font-semibold text-[#471D1F]">₹${heroNecklace.price}</p>
-                  </div>
-                </a>
-                <a href="/products/${encodeURIComponent(heroRing.slug)}" data-link class="group block rounded-xl overflow-hidden border border-[#B09D8F]/55 bg-[#EEE2D4] shadow-2xl -translate-y-3 hover:-translate-y-4 transition-transform duration-300">
-                  <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5]">
-                    <img src="${escapeHtml(heroRing.image)}" alt="${escapeHtml(heroRing.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
-                  </div>
-                  <div class="p-2.5 text-center bg-[#EEE2D4]">
-                    <p class="text-[11px] font-ibm-plex-sans font-medium text-[#32191D] truncate">${escapeHtml(heroRing.name)}</p>
-                    <p class="text-[11px] font-ibm-plex-sans font-semibold text-[#471D1F]">₹${heroRing.price}</p>
-                  </div>
-                </a>
-                <a href="/products/${encodeURIComponent(heroBracelet.slug)}" data-link class="group block rounded-xl overflow-hidden border border-[#B09D8F]/40 bg-[#EEE2D4] shadow-xl hover:-translate-y-1.5 transition-transform duration-300">
-                  <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5]">
-                    <img src="${escapeHtml(heroBracelet.image)}" alt="${escapeHtml(heroBracelet.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
-                  </div>
-                  <div class="p-2.5 text-center bg-[#EEE2D4]">
-                    <p class="text-[11px] font-ibm-plex-sans font-medium text-[#32191D] truncate">${escapeHtml(heroBracelet.name)}</p>
-                    <p class="text-[11px] font-ibm-plex-sans font-semibold text-[#471D1F]">₹${heroBracelet.price}</p>
-                  </div>
-                </a>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
       <!-- Big Flowing Marketing Offer Runway Marquee -->
-      <section class="offer-marquee-wrap relative overflow-hidden bg-gradient-to-r from-[#32191D] via-[#3F1A1D] to-[#32191D] border-y border-[#B09D8F]/35 py-5 sm:py-6 shadow-[0_10px_28px_rgba(30,14,17,0.28)]">
+      <section class="offer-marquee-wrap relative overflow-hidden bg-gradient-to-r from-[#32191D] via-[#3F1A1D] to-[#32191D] border-b border-[#B09D8F]/35 py-5 sm:py-6 shadow-[0_10px_28px_rgba(30,14,17,0.28)]">
         <div class="pointer-events-none absolute inset-y-0 left-0 w-12 sm:w-20 bg-gradient-to-r from-[#32191D] to-transparent z-10"></div>
         <div class="pointer-events-none absolute inset-y-0 right-0 w-12 sm:w-20 bg-gradient-to-l from-[#32191D] to-transparent z-10"></div>
         <div class="offer-marquee-track items-center whitespace-nowrap">
@@ -454,7 +480,112 @@
           </div>
         </div>
       </section>
+
+      <!-- Curated 3-Piece Bundles Section (Below Men's Collection) -->
+      <section class="bg-background py-8 md:py-12 border-t border-[#B09D8F]/20">
+        <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
+          <div class="flex flex-col lg:flex-row lg:items-end justify-between mb-6 md:mb-8 gap-3">
+            <div class="text-center lg:text-left">
+              <span class="inline-block text-[11px] font-ibm-plex-sans uppercase tracking-[0.22em] text-[#D7C6B4] mb-1">Complete The Look</span>
+              <h2 class="font-urbanist font-medium text-[26px] md:text-[36px] xl:text-[40px] text-[#EEE2D4] tracking-[-0.02em] leading-tight">
+                Curated <span class="font-editorial italic font-semibold text-[#D7C6B4]">3-Piece Bundles</span>
+              </h2>
+            </div>
+            <a href="/products?category=bestsellers" data-link class="inline-flex items-center justify-center lg:justify-start gap-2 text-xs font-ibm-plex-sans uppercase tracking-[0.16em] text-[#D7C6B4] hover:text-[#EEE2D4] border-b border-[#B09D8F]/50 pb-1 self-center lg:self-auto transition-colors">
+              <span>Shop Best Selling</span>
+              <i class="fas fa-arrow-right text-[10px]"></i>
+            </a>
+          </div>
+
+          <div class="rounded-2xl border border-[#B09D8F]/35 bg-gradient-to-br from-[#32191D] via-[#471D1F] to-[#32191D] p-5 sm:p-7 lg:p-8 shadow-[0_18px_45px_rgba(30,14,17,0.35)]">
+            <div class="flex flex-wrap items-center justify-center lg:justify-between gap-3 mb-6">
+              <div class="flex flex-wrap items-center justify-center gap-2" id="bundleVibeTabs">
+                ${bundleTabsHtml}
+              </div>
+              <span class="text-xs font-ibm-plex-sans text-[#D7C6B4]" id="bundleOfferNote">${escapeHtml(initialBundleNote)}</span>
+            </div>
+
+            <div id="bundleCardsGrid" class="grid grid-cols-3 gap-2.5 sm:gap-5 max-w-4xl mx-auto">
+              ${renderBundleCardsHtml(activeBundle)}
+            </div>
+
+            <div class="mt-6 flex flex-col sm:flex-row items-center justify-between gap-3 rounded-2xl sm:rounded-full border border-[#B09D8F]/35 bg-[#32191D]/80 px-5 py-3 max-w-4xl mx-auto">
+              <div class="text-center sm:text-left">
+                <p class="text-xs sm:text-[13px] font-ibm-plex-sans text-[#EEE2D4] font-medium" id="bundleTitleText">${escapeHtml(activeBundle.label)} · 3 Matching Pieces</p>
+                <p class="text-[11px] font-ibm-plex-sans text-[#D7C6B4]">Direct 10% OFF above ₹499 · Direct 15% OFF above ₹799</p>
+              </div>
+              <button type="button" id="bundleAddStackBtn" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#EEE2D4] hover:bg-[#D7C6B4] text-[#32191D] text-xs font-ibm-plex-sans font-semibold tracking-wide shadow-md transition-all cursor-pointer w-full sm:w-auto">
+                <i class="fas fa-shopping-bag text-[11px]"></i>
+                <span id="bundleAddStackLabel">${escapeHtml(initialBundleButtonText)}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
     `;
+
+    const bundleVibeTabsEl = document.getElementById("bundleVibeTabs");
+    const bundleCardsGridEl = document.getElementById("bundleCardsGrid");
+    const bundleTitleTextEl = document.getElementById("bundleTitleText");
+    const bundleOfferNoteEl = document.getElementById("bundleOfferNote");
+    const bundleAddStackBtn = document.getElementById("bundleAddStackBtn");
+    const bundleAddStackLabel = document.getElementById("bundleAddStackLabel");
+
+    function formatBundleActionText(pricing) {
+      return pricing.discount.discountPercent > 0
+        ? `Add 3-Piece Bundle (₹${formatINR(pricing.discount.finalTotal)} · ${pricing.discount.discountPercent}% OFF)`
+        : `Add 3-Piece Bundle (₹${pricing.subtotal})`;
+    }
+
+    if (bundleVibeTabsEl && bundleCardsGridEl) {
+      bundleVibeTabsEl.querySelectorAll("[data-bundle-vibe]").forEach((tabBtn) => {
+        tabBtn.addEventListener("click", () => {
+          const nextBundle = bundleVibes.find((b) => b.id === tabBtn.dataset.bundleVibe);
+          if (!nextBundle || nextBundle.id === activeBundle.id) return;
+          activeBundle = nextBundle;
+
+          bundleVibeTabsEl.querySelectorAll("[data-bundle-vibe]").forEach((btn) => {
+            const selected = btn.dataset.bundleVibe === activeBundle.id;
+            btn.className = `px-3.5 py-1.5 rounded-full text-xs font-ibm-plex-sans transition-all cursor-pointer ${selected ? "bg-[#EEE2D4] text-[#32191D] font-semibold shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/40 hover:bg-[#EEE2D4]/20 hover:text-[#EEE2D4]"}`;
+          });
+
+          bundleCardsGridEl.innerHTML = renderBundleCardsHtml(activeBundle);
+          const pricing = getBundlePricing(activeBundle);
+          if (bundleTitleTextEl) bundleTitleTextEl.textContent = `${activeBundle.label} · 3 Matching Pieces`;
+          if (bundleOfferNoteEl) {
+            bundleOfferNoteEl.textContent =
+              pricing.discount.discountPercent > 0
+                ? `Qualifies for direct ${pricing.discount.discountPercent}% OFF (${pricing.discount.effectiveCode})`
+                : "Complete 3-piece curated look";
+          }
+          if (bundleAddStackLabel) bundleAddStackLabel.textContent = formatBundleActionText(pricing);
+        });
+      });
+    }
+
+    if (bundleAddStackBtn) {
+      bundleAddStackBtn.addEventListener("click", () => {
+        const items = getBundleProducts(activeBundle);
+        let added = 0;
+        items.forEach((item) => {
+          if (item && item.inStock) {
+            addToCart(item.slug, 1);
+            added += 1;
+          }
+        });
+        if (added > 0) {
+          showToast(`Added ${added}-piece ${activeBundle.label} bundle to cart`);
+          if (bundleAddStackLabel) bundleAddStackLabel.textContent = `Added ${added} Pieces ✓`;
+          setTimeout(() => {
+            if (bundleAddStackLabel && document.body.contains(bundleAddStackLabel)) {
+              bundleAddStackLabel.textContent = formatBundleActionText(getBundlePricing(activeBundle));
+            }
+          }, 1500);
+        } else {
+          showToast("Some items in this bundle are currently out of stock");
+        }
+      });
+    }
 
     if (categoriesSwiper) {
       categoriesSwiper.destroy(true, true);
@@ -509,7 +640,8 @@
 
     document.title = `${titleText} | Eyeconic`;
 
-    if (categorySlug === "rings") setActiveNav("rings");
+    if (categorySlug === "bestsellers") setActiveNav("bestsellers");
+    else if (categorySlug === "rings") setActiveNav("rings");
     else if (categorySlug === "necklaces") setActiveNav("necklaces");
     else if (categorySlug === "bracelets") setActiveNav("bracelets");
     else if (categorySlug === "mens-accessories" || isMensSubcategory) setActiveNav("mens-accessories");
@@ -525,7 +657,9 @@
     function getFilteredProducts() {
       let list = products.slice();
 
-      if (categorySlug) {
+      if (categorySlug === "bestsellers") {
+        list = list.filter((p) => BESTSELLERS_SLUGS.includes(p.slug));
+      } else if (categorySlug) {
         list = list.filter((p) => p.categories.includes(categorySlug));
       }
       if (query) {
@@ -562,7 +696,11 @@
           list.sort((a, b) => b.rating - a.rating);
           break;
         default:
-          list.sort((a, b) => a.orderIndex - b.orderIndex);
+          if (categorySlug === "bestsellers") {
+            list.sort((a, b) => BESTSELLERS_SLUGS.indexOf(a.slug) - BESTSELLERS_SLUGS.indexOf(b.slug));
+          } else {
+            list.sort((a, b) => a.orderIndex - b.orderIndex);
+          }
           break;
       }
       return list;
@@ -580,6 +718,7 @@
         ]
       : [
           { slug: "", label: "All" },
+          { slug: "bestsellers", label: "Best Selling" },
           { slug: "under-99", label: "Under 99/-" },
           { slug: "rings", label: "Rings" },
           { slug: "necklaces", label: "Necklaces" },
