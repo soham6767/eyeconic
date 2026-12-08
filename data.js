@@ -104,7 +104,7 @@ window.EYECONIC_DATA = (() => {
     slug: "mens-accessories",
     name: "Men's Collection",
     subtitle: "Minimalist rings, chains, and bracelets crafted for men",
-    image: CDN_BASE + "6a58d00dae422912259f7968"
+    image: CDN_BASE + "6aec1ab3ee9459daeccf333d"
   };
 
   // Raw product entries grouped by category so products belonging to multiple categories inherit all of them
