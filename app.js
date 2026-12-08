@@ -208,7 +208,7 @@
       )
       .join("");
 
-    const mensProducts = products.filter((p) => p.categories.includes("mens-accessories"));
+    const mensCount = products.filter((p) => p.categories.includes("mens-accessories")).length;
 
     appMain.innerHTML = `
       <section class="bg-background py-8 md:py-12">
@@ -237,28 +237,29 @@
         </div>
       </section>
 
-      <!-- Separate Men's Collection Section -->
+      <!-- Separate Men's Collection Section (Category Card matching Featured Categories) -->
       <section class="bg-background py-8 md:py-12 border-t border-border">
         <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
-          <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-6 md:mb-8">
-            <div class="text-center sm:text-left">
-              <h2 class="font-urbanist font-medium text-[25px] md:text-[35px] lg:text-[36px] xl:text-[40px] text-foreground tracking-[-0.02em]">Men's Collection</h2>
-              <p class="font-ibm-plex-sans text-[13px] md:text-[14px] text-subtle mt-1">${escapeHtml(mensCollectionCategory.subtitle)}</p>
-            </div>
-            <a href="/products?category=mens-accessories" data-link class="inline-flex items-center justify-center gap-1.5 text-[13px] font-ibm-plex-sans font-medium text-primary hover:underline self-center sm:self-auto">
-              <span>View All (${mensProducts.length})</span>
-              <i class="fas fa-arrow-right text-[11px]"></i>
+          <h2 class="font-urbanist font-medium text-[25px] md:text-[35px] lg:text-[36px] xl:text-[40px] text-center lg:text-left text-foreground mb-6 md:mb-8 tracking-[-0.02em]">Men's Collection</h2>
+
+          <!-- Desktop Card (matches carousel card size) -->
+          <div class="hidden lg:block">
+            <a href="/products?category=mens-accessories" data-link class="group block relative w-[360px] h-[450px] rounded-[8px] border border-gray-200 overflow-hidden hover:shadow-md transition-shadow duration-200">
+              <img src="${escapeHtml(mensCollectionCategory.image)}" alt="${escapeHtml(mensCollectionCategory.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300">
+              <div class="absolute inset-x-0 bottom-0 min-h-[200px] flex flex-col justify-end items-center text-center px-5 pb-6" style="background: linear-gradient(to top, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.85) 40%, rgba(0, 0, 0, 0.5) 70%, transparent 100%);">
+                <h3 class="text-white text-[20px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(mensCollectionCategory.name)}</h3>
+                <p class="text-white/90 text-[13px] font-ibm-plex-sans font-normal mt-1 line-clamp-2">${escapeHtml(mensCollectionCategory.subtitle)} (${mensCount} items)</p>
+              </div>
             </a>
           </div>
 
-          <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3.5 lg:gap-4">
-            ${mensProducts.slice(0, 10).map(renderProductCard).join("")}
-          </div>
-
-          <div class="mt-8 text-center">
-            <a href="/products?category=mens-accessories" data-link class="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-[7px] border border-border bg-white hover:bg-surface-hover text-[13px] font-ibm-plex-sans font-medium text-foreground transition-colors">
-              <span>Explore All ${mensProducts.length} Men's Products</span>
-              <i class="fas fa-arrow-right text-[11px]"></i>
+          <!-- Mobile & Tablet Card (matches 2-column grid card size) -->
+          <div class="grid grid-cols-2 gap-2.5 sm:gap-3 lg:hidden">
+            <a href="/products?category=mens-accessories" data-link class="group block w-full relative rounded-[8px] border border-gray-200 overflow-hidden aspect-[3/4]">
+              <img src="${escapeHtml(mensCollectionCategory.image)}" alt="${escapeHtml(mensCollectionCategory.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+              <div class="absolute inset-x-0 bottom-0 min-h-[110px] flex flex-col justify-end items-center text-center px-3 pb-4" style="background: linear-gradient(to top, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.78) 45%, rgba(0, 0, 0, 0.4) 75%, transparent 100%);">
+                <h3 class="text-white text-[15px] sm:text-[18px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(mensCollectionCategory.name)}</h3>
+              </div>
             </a>
           </div>
         </div>
