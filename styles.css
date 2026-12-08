@@ -2,44 +2,44 @@
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Space+Grotesk:wght@400;500;600;700&family=Urbanist:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&display=swap');
 
 :root {
-  --surface: #ffffff;
-  --surface-hover: #f9fafb;
-  --border: #e5e7eb;
-  --border-strong: #d1d5db;
-  --muted: #4b5563;
-  --subtle: #6b7280;
-  --primary: #E05656;
-  --primary-foreground: #ffffff;
-  --primary-rgb: 224 86 86;
+  --surface: #D7C6B4;
+  --surface-hover: #CBB6A1;
+  --border: #B09D8F;
+  --border-strong: #6E534F;
+  --muted: #471D1F;
+  --subtle: #6E534F;
+  --primary: #471D1F;
+  --primary-foreground: #EEE2D4;
+  --primary-rgb: 71 29 31;
   --site-header-offset: 98px;
-  --success: #22c55e;
+  --success: #16a34a;
   --font-ibm-plex-sans-base: 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --testimonials-bg: #FAFAFA;
-  --header-hover: #F8F8F8;
-  --hero-bg: #F2F2F2;
-  --hero-bg-hover: #E5E5E5;
-  --image-bg: #EDEDED;
-  --input-bg: #FAFAFA;
-  --modal-bg: #ffffff;
-  --btn-bg: #FFFFFF;
-  --description-color: #171717;
-  --ai-input-bg: #F7F7F7;
-  --products-bg: #F5F5F5;
-  --checkout-border: #D9D9D9;
-  --background: #ffffff;
-  --foreground: #171717;
-  --card: #ffffff;
-  --card-foreground: #171717;
-  --popover: #ffffff;
-  --popover-foreground: #171717;
-  --secondary: #f9fafb;
-  --secondary-foreground: #171717;
-  --muted-foreground: #6b7280;
-  --accent: #f9fafb;
-  --accent-foreground: #171717;
-  --destructive: #ef4444;
-  --input: #e5e7eb;
-  --ring: #d1d5db;
+  --testimonials-bg: #D7C6B4;
+  --header-hover: #CBB6A1;
+  --hero-bg: #D7C6B4;
+  --hero-bg-hover: #CBB6A1;
+  --image-bg: #E4D5C5;
+  --input-bg: #EEE2D4;
+  --modal-bg: #EEE2D4;
+  --btn-bg: #EEE2D4;
+  --description-color: #32191D;
+  --ai-input-bg: #EEE2D4;
+  --products-bg: #471D1F;
+  --checkout-border: #B09D8F;
+  --background: #471D1F;
+  --foreground: #32191D;
+  --card: #D7C6B4;
+  --card-foreground: #32191D;
+  --popover: #EEE2D4;
+  --popover-foreground: #32191D;
+  --secondary: #D7C6B4;
+  --secondary-foreground: #32191D;
+  --muted-foreground: #6E534F;
+  --accent: #471D1F;
+  --accent-foreground: #EEE2D4;
+  --destructive: #b91c1c;
+  --input: #B09D8F;
+  --ring: #471D1F;
 }
 
 * {
@@ -49,11 +49,19 @@
 body {
   font-family: 'Urbanist', -apple-system, BlinkMacSystemFont, 'IBM Plex Sans', 'Segoe UI', sans-serif;
   color: var(--foreground);
-  background: var(--background);
+  background:
+    radial-gradient(circle at 14% 16%, rgba(215, 198, 180, 0.14), transparent 38%),
+    radial-gradient(circle at 86% 74%, rgba(50, 25, 29, 0.55), transparent 46%),
+    linear-gradient(180deg, #3C181B 0%, #471D1F 48%, #32191D 100%);
+  background-attachment: fixed;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   margin: 0;
+}
+
+.font-editorial {
+  font-family: 'Playfair Display', Georgia, serif;
 }
 
 .font-urbanist {
@@ -69,7 +77,7 @@ body {
 }
 
 /* Theme utility classes */
-.bg-background { background-color: var(--background) !important; }
+.bg-background { background-color: transparent !important; }
 .bg-surface { background-color: var(--surface) !important; }
 .bg-surface-hover { background-color: var(--surface-hover) !important; }
 .bg-products-bg { background-color: var(--products-bg) !important; }
@@ -83,6 +91,12 @@ body {
 .text-subtle { color: var(--subtle) !important; }
 .text-muted-foreground { color: var(--muted-foreground) !important; }
 .text-primary-foreground { color: var(--primary-foreground) !important; }
+.placeholder-muted-foreground::placeholder,
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted-foreground) !important;
+  opacity: 0.9 !important;
+}
 
 .border-border { border-color: var(--border) !important; }
 .border-border-strong { border-color: var(--border-strong) !important; }
@@ -98,14 +112,14 @@ body {
 .bg-primary\/10 { background-color: rgb(var(--primary-rgb) / 0.1) !important; }
 .bg-primary\/20 { background-color: rgb(var(--primary-rgb) / 0.2) !important; }
 .bg-primary\/90 { background-color: rgb(var(--primary-rgb) / 0.9) !important; }
-.hover\:bg-primary\/90:hover { background-color: rgb(var(--primary-rgb) / 0.9) !important; }
+.hover\:bg-primary\/90:hover { background-color: #32191D !important; }
 .hover\:bg-primary\/10:hover { background-color: rgb(var(--primary-rgb) / 0.1) !important; }
 .hover\:text-primary:hover { color: var(--primary) !important; }
 
 button.bg-primary:disabled,
 button[disabled].bg-primary {
-  background-color: #E5E7EB !important;
-  color: #6B7280 !important;
+  background-color: #B09D8F !important;
+  color: #EEE2D4 !important;
   cursor: not-allowed !important;
 }
 
@@ -118,7 +132,7 @@ input[type="checkbox"].accent-primary {
   height: 1rem !important;
   border: 1px solid var(--border-strong) !important;
   border-radius: 0.25rem !important;
-  background-color: #ffffff !important;
+  background-color: var(--input-bg) !important;
   cursor: pointer;
   position: relative;
   transition: all 0.2s;
@@ -138,7 +152,7 @@ input[type="checkbox"].accent-primary:checked::before {
   top: 50%;
   width: 4px;
   height: 8px;
-  border: solid white;
+  border: solid var(--primary-foreground);
   border-width: 0 2px 2px 0;
   transform: translate(-50%, -60%) rotate(45deg);
   pointer-events: none;
@@ -146,14 +160,16 @@ input[type="checkbox"].accent-primary:checked::before {
 
 /* Product Card Hover Effect */
 .product-card {
-  transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
-  background: var(--surface);
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.35s ease, border-color 0.35s ease;
+  background: #EEE2D4;
   overflow: hidden;
+  box-shadow: 0 10px 26px rgba(30, 14, 17, 0.28);
 }
 
 .product-card:hover {
-  transform: translateY(-4px);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.12);
+  transform: translateY(-6px);
+  box-shadow: 0 24px 48px rgba(25, 11, 14, 0.45);
+  border-color: #D7C6B4 !important;
 }
 
 .product-card img {
@@ -178,10 +194,58 @@ input[type="checkbox"].accent-primary:checked::before {
 
 /* Search Highlight */
 .search-highlight {
-  background-color: #FEF08A;
-  color: #171717;
-  padding: 0 1px;
+  background-color: #D7C6B4;
+  color: #32191D;
+  padding: 0 2px;
   border-radius: 2px;
+}
+
+/* Luxury Hero Seal & Vibe Transitions */
+@keyframes heroSpinSlow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.hero-seal-spin {
+  animation: heroSpinSlow 24s linear infinite;
+}
+
+@keyframes heroFadeRise {
+  from {
+    opacity: 0.35;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.hero-vibe-animate {
+  animation: heroFadeRise 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Infinite Flowing Offer Runway Marquee */
+@keyframes offerMarqueeFlow {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.offer-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: offerMarqueeFlow 28s linear infinite;
+  will-change: transform;
+}
+
+.offer-marquee-wrap:hover .offer-marquee-track {
+  animation-play-state: paused;
+}
+
+.offer-marquee-group {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 
 /* Policy Content Styling */
@@ -189,7 +253,7 @@ input[type="checkbox"].accent-primary:checked::before {
   text-align: left;
   font-size: 27px;
   font-weight: 500;
-  color: #111827;
+  color: var(--foreground);
   margin-bottom: 1.5rem;
   line-height: 1.2;
 }
@@ -207,7 +271,7 @@ input[type="checkbox"].accent-primary:checked::before {
 .policy-content h2 {
   font-size: 17px;
   font-weight: 600;
-  color: #111827;
+  color: var(--foreground);
   margin-top: 2.5rem;
   margin-bottom: 1rem;
 }
@@ -219,13 +283,13 @@ input[type="checkbox"].accent-primary:checked::before {
 .policy-content h3 {
   font-size: 16px;
   font-weight: 600;
-  color: #111827;
+  color: var(--foreground);
   margin-top: 1.75rem;
   margin-bottom: 0.75rem;
 }
 
 .policy-content p {
-  color: #374151;
+  color: var(--muted);
   margin-bottom: 1.25rem;
   line-height: 1.5;
   font-size: 13px;

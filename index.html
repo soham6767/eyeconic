@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" style="--primary: #E05656; --primary-foreground: #ffffff; --primary-rgb: 224 86 86; --site-header-offset: 98px;">
+<html lang="en" style="--primary: #471D1F; --primary-foreground: #EEE2D4; --primary-rgb: 71 29 31; --site-header-offset: 98px;">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
@@ -23,14 +23,15 @@
 <body class="bg-background text-foreground min-h-screen flex flex-col">
 
   <div id="xpress-page-root" class="flex-1 flex flex-col">
-    <!-- Sticky Header -->
-    <header data-hero-section class="sticky top-0 w-full z-50 bg-surface border-b" style="border-color: #E5E5E5;">
-      <div class="max-w-[1600px] mx-auto bg-surface px-4 sm:px-6 lg:px-12 pt-2.5 pb-2.5 md:py-2.5">
+    <!-- Sticky Header (Bordeaux Noir + Cherry Velvet + Alpine Oat Ribbon) -->
+    <header data-hero-section class="sticky top-0 w-full z-50 shadow-[0_8px_30px_rgba(30,14,17,0.34)]">
+      <div class="w-full bg-gradient-to-b from-[#32191D] to-[#471D1F] border-b border-[#B09D8F]/35">
+        <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12 py-2.5 md:py-3">
 
         <!-- Desktop Header Row -->
         <div class="hidden md:flex items-center justify-between my-0">
           <div class="flex items-center gap-3">
-            <button id="desktopMenuToggle" aria-label="Toggle menu" class="md:flex lg:hidden p-2 text-foreground hover:text-primary cursor-pointer">
+            <button id="desktopMenuToggle" aria-label="Toggle menu" class="md:flex lg:hidden p-2 text-[#EEE2D4] hover:text-[#D7C6B4] cursor-pointer">
               <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 17.658 13.045" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" class="w-5 h-6">
                 <g transform="translate(-5.25 -7.75)">
                   <path d="M6,12H22.158" transform="translate(0 2.272)"></path>
@@ -39,67 +40,70 @@
                 </g>
               </svg>
             </button>
-            <a href="/" data-link class="cursor-pointer">
-              <div class="bg-background flex items-center justify-start overflow-hidden">
-                <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-28 w-28 md:h-36 md:w-36 rounded-full object-cover mix-blend-multiply">
+            <a href="/" data-link class="cursor-pointer group flex items-center gap-3.5">
+              <div class="flex items-center justify-start overflow-hidden p-0.5">
+                <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-16 w-16 md:h-20 md:w-20 rounded-full object-cover ring-2 ring-[#B09D8F]/90 shadow-[0_6px_22px_rgba(0,0,0,0.45)] group-hover:scale-[1.04] transition-transform duration-200">
+              </div>
+              <div class="flex items-center">
+                <span class="font-editorial italic text-[24px] leading-none text-[#EEE2D4] tracking-wide">eyeconic</span>
               </div>
             </a>
           </div>
 
           <!-- Center Search + Track Order -->
-          <div class="flex-1 max-w-[800px] mx-6">
+          <div class="flex-1 max-w-[740px] mx-6">
             <div class="flex items-center gap-3">
               <div class="flex-1 relative" id="desktopSearchWrap">
                 <form class="relative" id="desktopSearchForm">
                   <div class="relative">
-                    <i class="fas fa-search absolute left-4 top-1/2 transform -translate-y-1/2" style="color: #4b5563; width: 13px; height: 13px; font-size: 13px;"></i>
+                    <i class="fas fa-search absolute left-4 top-1/2 transform -translate-y-1/2 text-[#471D1F]" style="width: 13px; height: 13px; font-size: 13px;"></i>
                     <input
                       type="text"
                       id="searchInput"
                       data-search-input
                       autocomplete="off"
-                      placeholder="Search products..."
-                      class="w-full pl-10 pr-4 py-3 text-[13px] text-foreground placeholder-muted-foreground rounded-[7px] focus:outline-none focus:bg-surface focus:ring-1 focus:ring-gray-200 transition-all duration-200"
-                      style="font-size: 13px !important; font-family: var(--font-ibm-plex-sans-base); font-weight: normal; background-color: #F7F7F7;"
+                      placeholder="Search rings, necklaces, bracelets..."
+                      class="w-full pl-10 pr-4 py-3 text-[13px] text-[#32191D] placeholder-[#6E534F] rounded-full border border-[#B09D8F]/75 focus:outline-none focus:bg-[#FAF5EF] focus:ring-2 focus:ring-[#D7C6B4] transition-all duration-200 shadow-inner"
+                      style="font-size: 13px !important; font-family: var(--font-ibm-plex-sans-base); font-weight: normal; background-color: #EEE2D4;"
                     >
                   </div>
                 </form>
                 <!-- Live Search Suggestions Dropdown -->
-                <div id="searchSuggestions" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-border rounded-lg shadow-xl z-50 overflow-hidden max-h-[420px] flex flex-col">
-                  <div id="searchSuggestionsList" class="overflow-y-auto divide-y divide-gray-100"></div>
-                  <a id="searchViewAllLink" href="/products" data-link class="block w-full py-3 px-4 text-center text-[11px] font-ibm-plex-sans font-medium tracking-wider uppercase text-foreground bg-white border-t border-border hover:bg-surface-hover transition-colors">
+                <div id="searchSuggestions" class="hidden absolute left-0 right-0 top-full mt-2 bg-modal-bg border border-border rounded-xl shadow-2xl z-50 overflow-hidden max-h-[420px] flex flex-col">
+                  <div id="searchSuggestionsList" class="overflow-y-auto divide-y divide-[#B09D8F]/50"></div>
+                  <a id="searchViewAllLink" href="/products" data-link class="block w-full py-3 px-4 text-center text-[11px] font-ibm-plex-sans font-semibold tracking-wider uppercase text-foreground bg-surface border-t border-border hover:bg-surface-hover transition-colors">
                     VIEW ALL RESULTS <i class="fas fa-arrow-right ml-1 text-[10px]"></i>
                   </a>
                 </div>
               </div>
 
-              <button data-track-order-open id="xp-track-order-open-1" class="inline-flex h-[42px] items-center gap-2 rounded-[7px] border border-border bg-surface px-4 text-[13px] font-ibm-plex-sans font-normal text-foreground transition-colors hover:bg-surface-hover cursor-pointer whitespace-nowrap">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 15 18" class="w-4 h-4" style="fill: currentColor;">
+              <button data-track-order-open id="xp-track-order-open-1" class="inline-flex h-[42px] items-center gap-2 rounded-full border border-[#B09D8F]/70 bg-[#D7C6B4] px-5 text-[13px] font-ibm-plex-sans font-medium text-[#32191D] transition-all hover:bg-[#EEE2D4] hover:border-[#EEE2D4] cursor-pointer whitespace-nowrap shadow-sm">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 15 18" class="w-4 h-4 text-[#471D1F]" style="fill: currentColor;">
                   <path d="M12.285,18.993c-.128.094-.247.179-.357.256-.116-.077-.245-.166-.385-.266a18.008,18.008,0,0,1-2.359-2.03C7.454,15.179,6,12.915,6,10.5a6,6,0,0,1,12,0c0,2.389-1.518,4.647-3.311,6.439A21.041,21.041,0,0,1,12.285,18.993ZM19.5,10.5C19.5,16.5,12,21,12,21c-.375,0-7.5-4.5-7.5-10.5a7.5,7.5,0,0,1,15,0Zm-6,0A1.5,1.5,0,1,1,12,9,1.5,1.5,0,0,1,13.5,10.5Zm1.5,0a3,3,0,1,1-3-3A3,3,0,0,1,15,10.5Z" transform="translate(-4.5 -3)" fill-rule="evenodd"></path>
                 </svg>
-                <span class="hidden sm:inline font-ibm-plex-sans font-normal">Track Order</span>
+                <span class="hidden sm:inline font-ibm-plex-sans">Track Order</span>
               </button>
             </div>
           </div>
 
           <!-- Cart Icon -->
           <div class="flex items-center space-x-4">
-            <a href="/cart" data-link class="relative p-2 text-muted hover:text-foreground cursor-pointer" aria-label="Shopping Cart">
-              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 19.5 22.071" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" class="w-6 h-6">
+            <a href="/cart" data-link class="relative p-2.5 rounded-full border border-[#B09D8F]/45 bg-[#EEE2D4]/10 text-[#EEE2D4] hover:bg-[#EEE2D4]/20 cursor-pointer transition-colors" aria-label="Shopping Cart">
+              <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 19.5 22.071" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" class="w-5 h-5">
                 <g transform="translate(-4.25 -3.25)">
                   <path d="M5,7H23V19.857a3.857,3.857,0,0,1-3.857,3.857H8.857A3.857,3.857,0,0,1,5,19.857Z" transform="translate(0 0.857)"></path>
                   <path d="M9,10v1.286a3.857,3.857,0,0,0,3.857,3.857h0a3.857,3.857,0,0,0,3.857-3.857V10" transform="translate(1.143 1.714)"></path>
                   <path d="M7.571,4H20.429L23,7.857H5Z"></path>
                 </g>
               </svg>
-              <span data-cart-badge class="hidden absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-primary text-white text-[10px] font-ibm-plex-sans font-semibold flex items-center justify-center">0</span>
+              <span data-cart-badge class="hidden absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#D7C6B4] text-[#32191D] text-[10px] font-ibm-plex-sans font-bold flex items-center justify-center shadow">0</span>
             </a>
           </div>
         </div>
 
         <!-- Mobile Header Row -->
         <div class="flex md:hidden items-center justify-between">
-          <button id="mobileMenuToggle" aria-label="Toggle mobile menu" class="p-1.5 text-foreground cursor-pointer">
+          <button id="mobileMenuToggle" aria-label="Toggle mobile menu" class="p-2 rounded-full text-[#EEE2D4] hover:bg-white/10 cursor-pointer">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 17.658 13.045" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" class="w-5 h-6">
               <g transform="translate(-5.25 -7.75)">
                 <path d="M6,12H22.158" transform="translate(0 2.272)"></path>
@@ -109,26 +113,27 @@
             </svg>
           </button>
 
-          <a href="/" data-link class="cursor-pointer">
-            <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-24 w-24 rounded-full object-cover mix-blend-multiply">
+          <a href="/" data-link class="cursor-pointer flex items-center gap-2">
+            <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-14 w-14 rounded-full object-cover ring-2 ring-[#B09D8F]/85 shadow-md">
+            <span class="font-editorial italic text-[19px] text-[#EEE2D4] tracking-wide">eyeconic</span>
           </a>
 
-          <div class="flex items-center gap-2">
-            <button id="mobileSearchToggle" aria-label="Toggle search" class="p-1.5 text-foreground cursor-pointer">
-              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" class="w-6 h-6" aria-hidden="true">
+          <div class="flex items-center gap-1.5">
+            <button id="mobileSearchToggle" aria-label="Toggle search" class="p-2 rounded-full text-[#EEE2D4] hover:bg-white/10 cursor-pointer">
+              <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" class="w-5 h-5" aria-hidden="true">
                 <circle cx="11" cy="11" r="7"></circle>
                 <path d="m20 20-3.5-3.5"></path>
               </svg>
             </button>
-            <a href="/cart" data-link class="relative p-1.5 text-foreground cursor-pointer" aria-label="Shopping Cart">
-              <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 19.5 22.071" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" class="w-5 h-5">
+            <a href="/cart" data-link class="relative p-2 rounded-full text-[#EEE2D4] hover:bg-white/10 cursor-pointer" aria-label="Shopping Cart">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 19.5 22.071" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" class="w-5 h-5">
                 <g transform="translate(-4.25 -3.25)">
                   <path d="M5,7H23V19.857a3.857,3.857,0,0,1-3.857,3.857H8.857A3.857,3.857,0,0,1,5,19.857Z" transform="translate(0 0.857)"></path>
                   <path d="M9,10v1.286a3.857,3.857,0,0,0,3.857,3.857h0a3.857,3.857,0,0,0,3.857-3.857V10" transform="translate(1.143 1.714)"></path>
                   <path d="M7.571,4H20.429L23,7.857H5Z"></path>
                 </g>
               </svg>
-              <span data-cart-badge class="hidden absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-primary text-white text-[9px] font-ibm-plex-sans font-semibold flex items-center justify-center">0</span>
+              <span data-cart-badge class="hidden absolute top-0 right-0 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D7C6B4] text-[#32191D] text-[9px] font-ibm-plex-sans font-bold flex items-center justify-center">0</span>
             </a>
           </div>
         </div>
@@ -136,47 +141,43 @@
         <!-- Mobile Search Expandable Bar -->
         <div id="mobileSearchBar" class="hidden md:hidden mt-3 relative">
           <form id="mobileSearchForm" class="relative">
-            <i class="fas fa-search absolute left-3.5 top-1/2 -translate-y-1/2 text-muted text-[13px]"></i>
+            <i class="fas fa-search absolute left-3.5 top-1/2 -translate-y-1/2 text-[#471D1F] text-[13px]"></i>
             <input
               type="text"
               id="mobileSearchInput"
               autocomplete="off"
-              placeholder="Search products..."
-              class="w-full pl-10 pr-4 py-2.5 text-[13px] font-ibm-plex-sans rounded-[7px] bg-[#F7F7F7] focus:outline-none focus:bg-white focus:ring-1 focus:ring-gray-200"
+              placeholder="Search rings, necklaces, bracelets..."
+              class="w-full pl-10 pr-4 py-2.5 text-[13px] font-ibm-plex-sans text-[#32191D] placeholder-[#6E534F] rounded-full bg-[#EEE2D4] border border-[#B09D8F] focus:outline-none focus:bg-[#FAF5EF]"
             >
           </form>
-          <div id="mobileSearchSuggestions" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-border rounded-lg shadow-xl z-50 overflow-hidden max-h-[340px] flex flex-col">
-            <div id="mobileSearchSuggestionsList" class="overflow-y-auto divide-y divide-gray-100"></div>
-            <a id="mobileSearchViewAllLink" href="/products" data-link class="block w-full py-2.5 px-4 text-center text-[11px] font-ibm-plex-sans font-medium tracking-wider uppercase text-foreground bg-white border-t border-border">
+          <div id="mobileSearchSuggestions" class="hidden absolute left-0 right-0 top-full mt-2 bg-modal-bg border border-border rounded-xl shadow-2xl z-50 overflow-hidden max-h-[340px] flex flex-col">
+            <div id="mobileSearchSuggestionsList" class="overflow-y-auto divide-y divide-[#B09D8F]/50"></div>
+            <a id="mobileSearchViewAllLink" href="/products" data-link class="block w-full py-2.5 px-4 text-center text-[11px] font-ibm-plex-sans font-semibold tracking-wider uppercase text-foreground bg-surface border-t border-border">
               VIEW ALL RESULTS <i class="fas fa-arrow-right ml-1 text-[10px]"></i>
             </a>
           </div>
         </div>
 
+        </div>
       </div>
 
-      <!-- Desktop Secondary Nav Row -->
-      <div class="hidden lg:block border-t" style="border-color: #E5E5E5;">
-        <div class="max-w-[1600px] mx-auto px-12 flex items-center justify-center h-12 md:h-14 gap-8">
-          <a href="/" data-link data-nav-key="home" class="relative h-full flex items-center text-[14px] font-ibm-plex-sans text-[#343434] hover:text-foreground transition-colors">
+      <!-- Desktop Secondary Nav Ribbon (Alpine Oat Pill Sash) -->
+      <div class="hidden lg:block bg-[#D7C6B4] border-b border-[#B09D8F]">
+        <div class="max-w-[1600px] mx-auto px-12 flex items-center justify-center h-12 gap-3">
+          <a href="/" data-link data-nav-key="home" class="relative px-4 py-1.5 rounded-full text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all">
             <span>Home</span>
-            <span class="nav-active-bar hidden absolute left-0 right-0 bottom-0 h-[2px] bg-primary"></span>
           </a>
-          <a href="/products?category=rings" data-link data-nav-key="rings" class="relative h-full flex items-center text-[14px] font-ibm-plex-sans text-[#343434] hover:text-foreground transition-colors">
+          <a href="/products?category=rings" data-link data-nav-key="rings" class="relative px-4 py-1.5 rounded-full text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all">
             <span>Rings</span>
-            <span class="nav-active-bar hidden absolute left-0 right-0 bottom-0 h-[2px] bg-primary"></span>
           </a>
-          <a href="/products?category=necklaces" data-link data-nav-key="necklaces" class="relative h-full flex items-center text-[14px] font-ibm-plex-sans text-[#343434] hover:text-foreground transition-colors">
+          <a href="/products?category=necklaces" data-link data-nav-key="necklaces" class="relative px-4 py-1.5 rounded-full text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all">
             <span>Necklaces</span>
-            <span class="nav-active-bar hidden absolute left-0 right-0 bottom-0 h-[2px] bg-primary"></span>
           </a>
-          <a href="/products?category=bracelets" data-link data-nav-key="bracelets" class="relative h-full flex items-center text-[14px] font-ibm-plex-sans text-[#343434] hover:text-foreground transition-colors">
+          <a href="/products?category=bracelets" data-link data-nav-key="bracelets" class="relative px-4 py-1.5 rounded-full text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all">
             <span>Bracelets</span>
-            <span class="nav-active-bar hidden absolute left-0 right-0 bottom-0 h-[2px] bg-primary"></span>
           </a>
-          <a href="/products?category=mens-accessories" data-link data-nav-key="mens-accessories" class="relative h-full flex items-center text-[14px] font-ibm-plex-sans text-[#343434] hover:text-foreground transition-colors">
+          <a href="/products?category=mens-accessories" data-link data-nav-key="mens-accessories" class="relative px-4 py-1.5 rounded-full text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all">
             <span>Men's Collection</span>
-            <span class="nav-active-bar hidden absolute left-0 right-0 bottom-0 h-[2px] bg-primary"></span>
           </a>
         </div>
       </div>
@@ -186,9 +187,9 @@
     <main id="app-main" class="flex-1 bg-background"></main>
 
     <!-- Footer -->
-    <footer class="bg-surface w-full border-t border-b border-border pt-12 mt-auto">
-      <!-- Top Trust & Payment Strip -->
-      <div class="pb-10 md:pb-14 mb-12 border-b border-border w-full">
+    <footer class="bg-[#D7C6B4] w-full border-t border-border pt-12 mt-auto">
+      <!-- Top Trust & Payment Strip (Vanilla Crème Custard) -->
+      <div class="pb-10 md:pb-14 border-b border-border w-full">
         <div class="max-w-[1600px] mx-auto px-6 lg:px-12">
           <!-- Desktop Trust Strip -->
           <div class="hidden md:flex flex-col lg:flex-row justify-center lg:justify-between items-center lg:items-start gap-12 w-full">
@@ -234,37 +235,39 @@
         </div>
       </div>
 
-      <!-- Main Footer Links -->
-      <div class="max-w-[1600px] mx-auto px-6 md:px-10 lg:px-12">
-        <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-10 lg:gap-12 mb-12">
-          <div class="flex flex-col lg:flex-row w-full lg:flex-1 lg:min-w-0 items-center lg:items-start gap-8 lg:gap-10 xl:gap-12">
-            <div class="flex flex-col items-center lg:items-start shrink-0">
-              <a href="/" data-link class="mb-2 lg:mb-0 inline-block">
-                <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-44 w-44 rounded-full object-cover mix-blend-multiply">
-              </a>
-            </div>
-
-            <div class="grid grid-cols-2 md:grid-cols-3 w-full lg:flex lg:flex-wrap gap-x-6 gap-y-8 sm:gap-x-8 lg:gap-x-10 lg:gap-y-8 lg:flex-1 lg:min-w-0 items-start text-left">
-              <div class="min-w-0 max-w-[11rem] sm:max-w-[12rem] lg:max-w-[13rem]">
-                <h4 class="font-medium font-ibm-plex-sans lg:text-[16px] text-[14px] text-foreground mb-4">Categories</h4>
-                <ul class="space-y-2.5 text-[13px] lg:text-[14px] font-ibm-plex-sans text-subtle">
-                  <li><a href="/products?category=earrings" data-link class="hover:text-foreground transition-colors">Earrings</a></li>
-                  <li><a href="/products?category=jewellery-box" data-link class="hover:text-foreground transition-colors">Jewellery box</a></li>
-                  <li><a href="/products?category=necklaces" data-link class="hover:text-foreground transition-colors">Necklaces</a></li>
-                  <li><a href="/products?category=rings" data-link class="hover:text-foreground transition-colors">Rings</a></li>
-                  <li><a href="/products?category=bracelets" data-link class="hover:text-foreground transition-colors">Tulip Bracelets</a></li>
-                  <li><a href="/products?category=mens-accessories" data-link class="hover:text-foreground transition-colors">Men's Collection</a></li>
-                </ul>
+      <!-- Main Footer Links (Bordeaux Noir Band) -->
+      <div class="w-full bg-[#32191D] py-12">
+        <div class="max-w-[1600px] mx-auto px-6 md:px-10 lg:px-12">
+          <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-10 lg:gap-12">
+            <div class="flex flex-col lg:flex-row w-full lg:flex-1 lg:min-w-0 items-center lg:items-start gap-8 lg:gap-10 xl:gap-12">
+              <div class="flex flex-col items-center lg:items-start shrink-0">
+                <a href="/" data-link class="mb-2 lg:mb-0 inline-block">
+                  <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-44 w-44 rounded-full object-cover ring-2 ring-[#B09D8F] shadow-md">
+                </a>
               </div>
 
-              <div class="min-w-0 max-w-[11rem] sm:max-w-[12rem] lg:max-w-[13rem]">
-                <h4 class="font-medium font-ibm-plex-sans lg:text-[16px] text-[14px] text-foreground mb-4">Support</h4>
-                <ul class="space-y-2.5 text-[13px] lg:text-[14px] font-ibm-plex-sans text-subtle">
-                  <li><a href="/privacy-policy" data-link class="hover:text-foreground transition-colors">Privacy Policy</a></li>
-                  <li><a href="/terms-and-conditions" data-link class="hover:text-foreground transition-colors">Terms &amp; Conditions</a></li>
-                  <li><a href="/refund-policy" data-link class="hover:text-foreground transition-colors">Refund Policy</a></li>
-                  <li><a href="/shipping-policy" data-link class="hover:text-foreground transition-colors">Shipping Policy</a></li>
-                </ul>
+              <div class="grid grid-cols-2 md:grid-cols-3 w-full lg:flex lg:flex-wrap gap-x-6 gap-y-8 sm:gap-x-8 lg:gap-x-10 lg:gap-y-8 lg:flex-1 lg:min-w-0 items-start text-left">
+                <div class="min-w-0 max-w-[11rem] sm:max-w-[12rem] lg:max-w-[13rem]">
+                  <h4 class="font-medium font-ibm-plex-sans lg:text-[16px] text-[14px] text-[#EEE2D4] mb-4">Categories</h4>
+                  <ul class="space-y-2.5 text-[13px] lg:text-[14px] font-ibm-plex-sans text-[#D7C6B4]">
+                    <li><a href="/products?category=earrings" data-link class="hover:text-[#EEE2D4] transition-colors">Earrings</a></li>
+                    <li><a href="/products?category=jewellery-box" data-link class="hover:text-[#EEE2D4] transition-colors">Jewellery box</a></li>
+                    <li><a href="/products?category=necklaces" data-link class="hover:text-[#EEE2D4] transition-colors">Necklaces</a></li>
+                    <li><a href="/products?category=rings" data-link class="hover:text-[#EEE2D4] transition-colors">Rings</a></li>
+                    <li><a href="/products?category=bracelets" data-link class="hover:text-[#EEE2D4] transition-colors">Tulip Bracelets</a></li>
+                    <li><a href="/products?category=mens-accessories" data-link class="hover:text-[#EEE2D4] transition-colors">Men's Collection</a></li>
+                  </ul>
+                </div>
+
+                <div class="min-w-0 max-w-[11rem] sm:max-w-[12rem] lg:max-w-[13rem]">
+                  <h4 class="font-medium font-ibm-plex-sans lg:text-[16px] text-[14px] text-[#EEE2D4] mb-4">Support</h4>
+                  <ul class="space-y-2.5 text-[13px] lg:text-[14px] font-ibm-plex-sans text-[#D7C6B4]">
+                    <li><a href="/privacy-policy" data-link class="hover:text-[#EEE2D4] transition-colors">Privacy Policy</a></li>
+                    <li><a href="/terms-and-conditions" data-link class="hover:text-[#EEE2D4] transition-colors">Terms &amp; Conditions</a></li>
+                    <li><a href="/refund-policy" data-link class="hover:text-[#EEE2D4] transition-colors">Refund Policy</a></li>
+                    <li><a href="/shipping-policy" data-link class="hover:text-[#EEE2D4] transition-colors">Shipping Policy</a></li>
+                  </ul>
+                </div>
               </div>
             </div>
           </div>
@@ -273,19 +276,19 @@
     </footer>
   </div>
 
-  <!-- Copyright Bar -->
-  <div class="py-8 w-full bg-background">
+  <!-- Copyright Bar (Bordeaux Noir) -->
+  <div class="py-6 w-full bg-[#261215] text-[#EEE2D4]">
     <div class="max-w-[1600px] mx-auto px-6 lg:px-12">
-      <p class="text-[13px] font-ibm-plex-sans font-normal text-subtle">© 2026 Eyeconic. All Rights Reserved.</p>
+      <p class="text-[13px] font-ibm-plex-sans font-normal text-[#D7C6B4]">© 2026 Eyeconic. All Rights Reserved.</p>
     </div>
   </div>
 
   <!-- Mobile Slide-in Navigation Drawer -->
-  <div id="mobileMenuBackdrop" class="hidden fixed inset-0 bg-black/40 z-50 transition-opacity"></div>
-  <aside id="mobileMenu" class="fixed top-0 left-0 h-full w-80 max-w-[85vw] bg-white z-50 shadow-2xl transform -translate-x-full transition-transform duration-300 flex flex-col">
-    <div class="flex items-center justify-between px-6 py-4 border-b border-border">
+  <div id="mobileMenuBackdrop" class="hidden fixed inset-0 bg-black/50 z-50 transition-opacity"></div>
+  <aside id="mobileMenu" class="fixed top-0 left-0 h-full w-80 max-w-[85vw] bg-[#EEE2D4] z-50 shadow-2xl transform -translate-x-full transition-transform duration-300 flex flex-col border-r border-border">
+    <div class="flex items-center justify-between px-6 py-4 border-b border-border bg-[#D7C6B4]">
       <a href="/" data-link class="cursor-pointer">
-        <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-24 w-24 rounded-full object-cover mix-blend-multiply">
+        <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-24 w-24 rounded-full object-cover ring-2 ring-[#471D1F]/60 shadow-sm">
       </a>
       <button id="closeMobileMenu" aria-label="Close mobile menu" class="p-1 text-muted hover:text-foreground cursor-pointer">
         <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.25" class="w-7 h-7">
@@ -295,30 +298,30 @@
     </div>
 
     <nav class="flex-1 overflow-y-auto px-6 py-6 flex flex-col gap-5 font-ibm-plex-sans text-[15px]">
-      <a href="/" data-link data-mobile-nav-key="home" class="relative pb-2 text-[#343434] hover:text-foreground">
+      <a href="/" data-link data-mobile-nav-key="home" class="relative pb-2 text-muted hover:text-foreground">
         <span>Home</span>
         <span class="mobile-nav-bar hidden absolute left-0 bottom-0 w-10 h-[2px] bg-primary"></span>
       </a>
-      <a href="/products?category=rings" data-link data-mobile-nav-key="rings" class="relative pb-2 text-[#343434] hover:text-foreground">
+      <a href="/products?category=rings" data-link data-mobile-nav-key="rings" class="relative pb-2 text-muted hover:text-foreground">
         <span>Rings</span>
         <span class="mobile-nav-bar hidden absolute left-0 bottom-0 w-10 h-[2px] bg-primary"></span>
       </a>
-      <a href="/products?category=necklaces" data-link data-mobile-nav-key="necklaces" class="relative pb-2 text-[#343434] hover:text-foreground">
+      <a href="/products?category=necklaces" data-link data-mobile-nav-key="necklaces" class="relative pb-2 text-muted hover:text-foreground">
         <span>Necklaces</span>
         <span class="mobile-nav-bar hidden absolute left-0 bottom-0 w-10 h-[2px] bg-primary"></span>
       </a>
-      <a href="/products?category=bracelets" data-link data-mobile-nav-key="bracelets" class="relative pb-2 text-[#343434] hover:text-foreground">
+      <a href="/products?category=bracelets" data-link data-mobile-nav-key="bracelets" class="relative pb-2 text-muted hover:text-foreground">
         <span>Bracelets</span>
         <span class="mobile-nav-bar hidden absolute left-0 bottom-0 w-10 h-[2px] bg-primary"></span>
       </a>
-      <a href="/products?category=mens-accessories" data-link data-mobile-nav-key="mens-accessories" class="relative pb-2 text-[#343434] hover:text-foreground">
+      <a href="/products?category=mens-accessories" data-link data-mobile-nav-key="mens-accessories" class="relative pb-2 text-muted hover:text-foreground">
         <span>Men's Collection</span>
         <span class="mobile-nav-bar hidden absolute left-0 bottom-0 w-10 h-[2px] bg-primary"></span>
       </a>
     </nav>
 
     <div class="p-6 border-t border-border">
-      <button data-track-order-open class="w-full h-[44px] inline-flex items-center justify-center gap-2 rounded-[7px] border border-border bg-surface text-[13px] font-ibm-plex-sans text-foreground hover:bg-surface-hover cursor-pointer">
+      <button data-track-order-open class="w-full h-[44px] inline-flex items-center justify-center gap-2 rounded-[7px] border border-border bg-btn-bg text-[13px] font-ibm-plex-sans text-foreground hover:bg-surface-hover cursor-pointer">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 15 18" class="w-4 h-4" style="fill: currentColor;">
           <path d="M12.285,18.993c-.128.094-.247.179-.357.256-.116-.077-.245-.166-.385-.266a18.008,18.008,0,0,1-2.359-2.03C7.454,15.179,6,12.915,6,10.5a6,6,0,0,1,12,0c0,2.389-1.518,4.647-3.311,6.439A21.041,21.041,0,0,1,12.285,18.993ZM19.5,10.5C19.5,16.5,12,21,12,21c-.375,0-7.5-4.5-7.5-10.5a7.5,7.5,0,0,1,15,0Zm-6,0A1.5,1.5,0,1,1,12,9,1.5,1.5,0,0,1,13.5,10.5Zm1.5,0a3,3,0,1,1-3-3A3,3,0,0,1,15,10.5Z" transform="translate(-4.5 -3)" fill-rule="evenodd"></path>
         </svg>
@@ -329,7 +332,7 @@
 
   <!-- Track Order Modal -->
   <div id="trackOrderBackdrop" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-    <div id="trackOrderModal" class="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="trackOrderTitle">
+    <div id="trackOrderModal" class="bg-modal-bg rounded-xl shadow-2xl w-full max-w-md overflow-hidden border border-border" role="dialog" aria-modal="true" aria-labelledby="trackOrderTitle">
       <div class="flex items-center justify-between px-6 py-4 border-b border-border">
         <div class="flex items-center gap-3">
           <div class="w-10 h-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
@@ -353,14 +356,14 @@
             id="trackOrderId"
             required
             placeholder="Enter your order ID"
-            class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans bg-[#FAFAFA] border border-border rounded-lg focus:outline-none focus:border-primary"
+            class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded-lg focus:outline-none focus:border-primary"
           >
           <p class="text-[11px] font-ibm-plex-sans text-subtle mt-1">You can find this in your order confirmation email</p>
         </div>
 
         <!-- Email / Phone Toggle -->
-        <div class="grid grid-cols-2 bg-[#F3F4F6] p-1 rounded-lg">
-          <button type="button" id="trackModeEmail" class="py-2 rounded-md text-xs font-ibm-plex-sans font-medium bg-primary text-white transition-colors cursor-pointer">
+        <div class="grid grid-cols-2 bg-input-bg p-1 rounded-lg border border-border/60">
+          <button type="button" id="trackModeEmail" class="py-2 rounded-md text-xs font-ibm-plex-sans font-medium bg-primary text-primary-foreground transition-colors cursor-pointer">
             <i class="fas fa-envelope mr-1.5"></i> Email
           </button>
           <button type="button" id="trackModePhone" class="py-2 rounded-md text-xs font-ibm-plex-sans font-medium text-muted hover:text-foreground transition-colors cursor-pointer">
@@ -376,7 +379,7 @@
               type="email"
               id="trackEmailInput"
               placeholder="Enter your email address"
-              class="w-full pl-9 pr-3.5 py-2.5 text-sm font-ibm-plex-sans bg-[#FAFAFA] border border-border rounded-lg focus:outline-none focus:border-primary"
+              class="w-full pl-9 pr-3.5 py-2.5 text-sm font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded-lg focus:outline-none focus:border-primary"
             >
           </div>
           <p class="text-[11px] font-ibm-plex-sans text-subtle mt-1">The email address used when placing the order</p>
@@ -390,7 +393,7 @@
               type="tel"
               id="trackPhoneInput"
               placeholder="Enter your phone number"
-              class="w-full pl-9 pr-3.5 py-2.5 text-sm font-ibm-plex-sans bg-[#FAFAFA] border border-border rounded-lg focus:outline-none focus:border-primary"
+              class="w-full pl-9 pr-3.5 py-2.5 text-sm font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded-lg focus:outline-none focus:border-primary"
             >
           </div>
           <p class="text-[11px] font-ibm-plex-sans text-subtle mt-1">The phone number used when placing the order</p>
@@ -399,15 +402,15 @@
         <div id="trackOrderStatusBox" class="hidden rounded-lg p-3.5 text-xs font-ibm-plex-sans"></div>
 
         <div class="flex items-center justify-end gap-3 pt-2">
-          <button type="button" data-track-order-close class="px-4 py-2.5 rounded-lg border border-border text-xs font-ibm-plex-sans font-medium text-foreground hover:bg-surface-hover cursor-pointer">Cancel</button>
-          <button type="submit" class="px-5 py-2.5 rounded-lg bg-primary text-white text-xs font-ibm-plex-sans font-medium hover:bg-primary/90 cursor-pointer">Track Order</button>
+          <button type="button" data-track-order-close class="px-4 py-2.5 rounded-lg border border-border bg-btn-bg text-xs font-ibm-plex-sans font-medium text-foreground hover:bg-surface-hover cursor-pointer">Cancel</button>
+          <button type="submit" class="px-5 py-2.5 rounded-lg bg-primary text-primary-foreground text-xs font-ibm-plex-sans font-semibold hover:bg-primary/90 cursor-pointer">Track Order</button>
         </div>
       </form>
     </div>
   </div>
 
   <!-- Toast Notification -->
-  <div id="toastNotice" class="hidden fixed bottom-6 right-6 z-50 bg-gray-900 text-white px-4 py-2.5 rounded-lg shadow-lg text-xs font-ibm-plex-sans flex items-center gap-2">
+  <div id="toastNotice" class="hidden fixed bottom-6 right-6 z-50 bg-[#32191D] text-[#EEE2D4] border border-border px-4 py-2.5 rounded-lg shadow-lg text-xs font-ibm-plex-sans flex items-center gap-2">
     <i class="fas fa-check-circle text-green-400"></i>
     <span id="toastMessage">Done</span>
   </div>

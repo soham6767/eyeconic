@@ -107,6 +107,37 @@ window.EYECONIC_DATA = (() => {
     image: CDN_BASE + "6aec1ab3ee9459daeccf333d"
   };
 
+  const mensSubcategories = [
+    {
+      slug: "mens-bracelets",
+      name: "Bracelets",
+      fullName: "Men's Bracelets",
+      subtitle: "Stainless steel chains & beaded wristwear for men",
+      image: CDN_BASE + "6aec1ab3ee9459daeccf333d"
+    },
+    {
+      slug: "mens-rings",
+      name: "Rings",
+      fullName: "Men's Rings",
+      subtitle: "Statement, promise & Y2K rings for men",
+      image: CDN_BASE + "6b0e746718f832d44fc92575"
+    },
+    {
+      slug: "mens-earrings",
+      name: "Earrings",
+      fullName: "Men's Earrings",
+      subtitle: "Minimalist studs & cross earrings for men",
+      image: CDN_BASE + "6ab926815b139d364396fb35"
+    },
+    {
+      slug: "mens-neck-pieces",
+      name: "Neck Pieces",
+      fullName: "Men's Neck Pieces",
+      subtitle: "Silver chains, layered necklaces & bold pendants",
+      image: CDN_BASE + "6b0ad28aceb2e44458dffa0e"
+    }
+  ];
+
   // Raw product entries grouped by category so products belonging to multiple categories inherit all of them
   const rawByCategory = {
     "under-99": [
@@ -328,6 +359,24 @@ window.EYECONIC_DATA = (() => {
 
   const products = Array.from(productMap.values());
 
+  // Tag every Men's Collection product with its specific subcategory (Bracelets, Rings, Earrings, Neck Pieces)
+  products.forEach((p) => {
+    if (!p.categories.includes("mens-accessories")) return;
+    const lower = p.name.toLowerCase();
+    let subSlug = "mens-neck-pieces";
+    if (lower.includes("earring")) {
+      subSlug = "mens-earrings";
+    } else if (lower.includes("bracelet")) {
+      subSlug = "mens-bracelets";
+    } else if (lower.includes("ring")) {
+      subSlug = "mens-rings";
+    }
+    p.mensSubcategory = subSlug;
+    if (!p.categories.includes(subSlug)) {
+      p.categories.push(subSlug);
+    }
+  });
+
   const policies = {
     "privacy-policy": {
       title: "Privacy Policy | Eyeconic",
@@ -393,6 +442,7 @@ window.EYECONIC_DATA = (() => {
     brandName: "Eyeconic",
     categories,
     mensCollectionCategory,
+    mensSubcategories,
     products,
     policies
   };
