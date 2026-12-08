@@ -270,70 +270,9 @@
       .join("");
 
     const mensCount = products.filter((p) => p.categories.includes("mens-accessories")).length;
-    const heroVibes = [
-      {
-        id: "minimal",
-        label: "Everyday Minimal",
-        slugs: ["star-promise-necklace", "red-stone-promise-ring", "lily-charm-bracelet"]
-      },
-      {
-        id: "mens",
-        label: "Men's Edit",
-        slugs: ["star-double-layer-stainless-steel-bracelet", "new-y2k-adjustable-ring-e", "silver-dolphin-pendant"]
-      },
-      {
-        id: "under99",
-        label: "Under ₹99 Steals",
-        slugs: ["rhinestone-bracelet-pink-stone", "y2k-bow-earring", "angel-heart-y2k-pendant"]
-      },
-      {
-        id: "party",
-        label: "Party Sparkle",
-        slugs: ["honeybee-promise-necklace", "pink-teardrop-dainty-hanging-hoop", "rhinestone-bracelet-white-stone"]
-      }
-    ];
-    let activeHeroVibe = heroVibes[0];
-
-    function getVibeProducts(vibe) {
-      return vibe.slugs
-        .map((slug, idx) => getProductBySlug(slug) || products[idx])
-        .filter(Boolean);
-    }
-
-    function renderHeroTrioHtml(vibe) {
-      const trio = getVibeProducts(vibe);
-      return trio
-        .map((item, idx) => {
-          const cardTilt =
-            idx === 0
-              ? "sm:-rotate-2 sm:translate-y-1 hover:rotate-0 hover:-translate-y-1.5 border-[#B09D8F]/45 shadow-xl"
-              : idx === 1
-                ? "z-10 -translate-y-2.5 sm:-translate-y-3 hover:-translate-y-4 border-[#B09D8F]/75 shadow-2xl"
-                : "sm:rotate-2 sm:translate-y-1 hover:rotate-0 hover:-translate-y-1.5 border-[#B09D8F]/45 shadow-xl";
-          return `
-            <a href="/products/${encodeURIComponent(item.slug)}" data-link class="group relative block rounded-xl overflow-hidden border bg-[#EEE2D4] transition-all duration-300 ${cardTilt}">
-              ${idx === 1 ? `<span class="hidden sm:inline-flex absolute top-2.5 left-2.5 z-10 items-center gap-1 px-2.5 py-1 rounded-full bg-[#32191D]/90 border border-[#B09D8F]/50 text-[#EEE2D4] text-[9px] font-ibm-plex-sans font-semibold uppercase tracking-[0.12em] leading-none backdrop-blur-sm shadow-sm"><i class="fas fa-star text-[#D7C6B4] text-[8px]"></i> #1 Bestseller</span>` : `<span class="hidden sm:inline-flex absolute top-2.5 left-2.5 z-10 items-center px-2 py-0.5 rounded-full bg-[#EEE2D4]/90 border border-[#B09D8F]/50 text-[#32191D] text-[8.5px] font-ibm-plex-sans font-semibold uppercase tracking-[0.12em] leading-none shadow-sm">Bestseller</span>`}
-              <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5]">
-                <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
-              </div>
-              <div class="p-2.5 text-center bg-[#EEE2D4]">
-                <p class="text-[11px] font-ibm-plex-sans font-medium text-[#32191D] truncate">${escapeHtml(item.name)}</p>
-                <p class="text-[11px] font-ibm-plex-sans font-semibold text-[#471D1F]">₹${item.price}</p>
-              </div>
-            </a>
-          `;
-        })
-        .join("");
-    }
-
-    const initialTrio = getVibeProducts(activeHeroVibe);
-    const initialStackTotal = initialTrio.reduce((sum, item) => sum + item.price, 0);
-    const heroVibeTabsHtml = heroVibes
-      .map((vibe, idx) => {
-        const isActive = idx === 0;
-        return `<button type="button" data-hero-vibe="${vibe.id}" class="px-3 py-1 rounded-full text-[11px] font-ibm-plex-sans transition-all cursor-pointer ${isActive ? "bg-[#EEE2D4] text-[#32191D] font-semibold shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/35 hover:bg-[#EEE2D4]/20 hover:text-[#EEE2D4]"}">${escapeHtml(vibe.label)}</button>`;
-      })
-      .join("");
+    const heroNecklace = getProductBySlug("star-promise-necklace") || products[0];
+    const heroRing = getProductBySlug("red-stone-promise-ring") || products[1];
+    const heroBracelet = getProductBySlug("lily-charm-bracelet") || products[2];
 
     const offerRunwayGroupHtml = `
       <div class="offer-marquee-group gap-8 sm:gap-12 pr-8 sm:pr-12">
@@ -398,40 +337,35 @@
                 </div>
               </div>
 
-              <!-- Editorial Studio Trio: Prominent Bestsellers + Vibe Switcher + Bundle Stack -->
-              <div class="lg:col-span-6 relative">
-                <!-- Bestsellers Standout Heading -->
-                <div class="flex flex-wrap items-center justify-center lg:justify-start gap-2.5 sm:gap-3 mb-3.5">
-                  <h2 class="font-urbanist font-semibold text-[24px] sm:text-[28px] xl:text-[32px] text-[#EEE2D4] tracking-[-0.02em] leading-none">
-                    Our <span class="font-editorial italic font-bold text-[#D7C6B4] underline decoration-[#B09D8F]/60 decoration-2 underline-offset-4">Bestsellers</span>
-                  </h2>
-                  <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EEE2D4]/15 border border-[#B09D8F]/50 text-[#EEE2D4] text-[11px] font-ibm-plex-sans font-medium shadow-sm">
-                    <i class="fas fa-star text-[#D7C6B4] text-[9px]"></i>
-                    <span>Most Loved by Customers</span>
-                  </span>
-                </div>
-
-                <!-- Pick Your Vibe Switcher -->
-                <div class="flex flex-wrap items-center justify-center lg:justify-start gap-1.5 mb-5" id="heroVibeTabs">
-                  ${heroVibeTabsHtml}
-                </div>
-
-                <!-- Tilted Lookbook Trio -->
-                <div id="heroVibeGrid" class="grid grid-cols-3 gap-2.5 sm:gap-4 items-end pt-3">
-                  ${renderHeroTrioHtml(activeHeroVibe)}
-                </div>
-
-                <!-- Shop Full 3-Piece Stack One-Click Bar -->
-                <div class="mt-5 flex flex-wrap items-center justify-center sm:justify-between gap-2.5 sm:gap-3 rounded-2xl sm:rounded-full border border-[#B09D8F]/35 bg-[#32191D]/75 px-4 py-2.5 sm:py-2 backdrop-blur-sm text-center sm:text-left">
-                  <span class="text-[11px] font-ibm-plex-sans text-[#D7C6B4]">
-                    <i class="fas fa-fire text-[#D7C6B4] mr-1 text-[10px]"></i>
-                    Bestseller Trio · <span class="text-[#EEE2D4] font-medium" id="heroStackTitle">${escapeHtml(activeHeroVibe.label)}</span>
-                  </span>
-                  <button type="button" id="heroAddStackBtn" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#EEE2D4] hover:bg-[#D7C6B4] text-[#32191D] text-[11px] font-ibm-plex-sans font-semibold tracking-wide transition-all cursor-pointer shadow-sm">
-                    <i class="fas fa-plus text-[9px]"></i>
-                    <span id="heroAddStackLabel">Add 3-Piece Stack (₹${initialStackTotal})</span>
-                  </button>
-                </div>
+              <!-- Editorial Trio Showcase -->
+              <div class="lg:col-span-6 grid grid-cols-3 gap-3 sm:gap-4 items-end">
+                <a href="/products/${encodeURIComponent(heroNecklace.slug)}" data-link class="group block rounded-xl overflow-hidden border border-[#B09D8F]/40 bg-[#EEE2D4] shadow-xl hover:-translate-y-1.5 transition-transform duration-300">
+                  <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5]">
+                    <img src="${escapeHtml(heroNecklace.image)}" alt="${escapeHtml(heroNecklace.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                  </div>
+                  <div class="p-2.5 text-center bg-[#EEE2D4]">
+                    <p class="text-[11px] font-ibm-plex-sans font-medium text-[#32191D] truncate">${escapeHtml(heroNecklace.name)}</p>
+                    <p class="text-[11px] font-ibm-plex-sans font-semibold text-[#471D1F]">₹${heroNecklace.price}</p>
+                  </div>
+                </a>
+                <a href="/products/${encodeURIComponent(heroRing.slug)}" data-link class="group block rounded-xl overflow-hidden border border-[#B09D8F]/55 bg-[#EEE2D4] shadow-2xl -translate-y-3 hover:-translate-y-4 transition-transform duration-300">
+                  <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5]">
+                    <img src="${escapeHtml(heroRing.image)}" alt="${escapeHtml(heroRing.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                  </div>
+                  <div class="p-2.5 text-center bg-[#EEE2D4]">
+                    <p class="text-[11px] font-ibm-plex-sans font-medium text-[#32191D] truncate">${escapeHtml(heroRing.name)}</p>
+                    <p class="text-[11px] font-ibm-plex-sans font-semibold text-[#471D1F]">₹${heroRing.price}</p>
+                  </div>
+                </a>
+                <a href="/products/${encodeURIComponent(heroBracelet.slug)}" data-link class="group block rounded-xl overflow-hidden border border-[#B09D8F]/40 bg-[#EEE2D4] shadow-xl hover:-translate-y-1.5 transition-transform duration-300">
+                  <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5]">
+                    <img src="${escapeHtml(heroBracelet.image)}" alt="${escapeHtml(heroBracelet.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                  </div>
+                  <div class="p-2.5 text-center bg-[#EEE2D4]">
+                    <p class="text-[11px] font-ibm-plex-sans font-medium text-[#32191D] truncate">${escapeHtml(heroBracelet.name)}</p>
+                    <p class="text-[11px] font-ibm-plex-sans font-semibold text-[#471D1F]">₹${heroBracelet.price}</p>
+                  </div>
+                </a>
               </div>
             </div>
           </div>
@@ -521,63 +455,6 @@
         </div>
       </section>
     `;
-
-    const heroVibeTabsEl = document.getElementById("heroVibeTabs");
-    const heroVibeGridEl = document.getElementById("heroVibeGrid");
-    const heroStackTitleEl = document.getElementById("heroStackTitle");
-    const heroAddStackBtn = document.getElementById("heroAddStackBtn");
-    const heroAddStackLabel = document.getElementById("heroAddStackLabel");
-
-    if (heroVibeTabsEl && heroVibeGridEl) {
-      heroVibeTabsEl.querySelectorAll("[data-hero-vibe]").forEach((tabBtn) => {
-        tabBtn.addEventListener("click", () => {
-          const nextVibe = heroVibes.find((v) => v.id === tabBtn.dataset.heroVibe);
-          if (!nextVibe || nextVibe.id === activeHeroVibe.id) return;
-          activeHeroVibe = nextVibe;
-
-          heroVibeTabsEl.querySelectorAll("[data-hero-vibe]").forEach((btn) => {
-            const selected = btn.dataset.heroVibe === activeHeroVibe.id;
-            btn.className = `px-3 py-1 rounded-full text-[11px] font-ibm-plex-sans transition-all cursor-pointer ${selected ? "bg-[#EEE2D4] text-[#32191D] font-semibold shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/35 hover:bg-[#EEE2D4]/20 hover:text-[#EEE2D4]"}`;
-          });
-
-          heroVibeGridEl.innerHTML = renderHeroTrioHtml(activeHeroVibe);
-          heroVibeGridEl.classList.remove("hero-vibe-animate");
-          void heroVibeGridEl.offsetWidth;
-          heroVibeGridEl.classList.add("hero-vibe-animate");
-
-          const trio = getVibeProducts(activeHeroVibe);
-          const total = trio.reduce((sum, item) => sum + item.price, 0);
-          if (heroStackTitleEl) heroStackTitleEl.textContent = activeHeroVibe.label;
-          if (heroAddStackLabel) heroAddStackLabel.textContent = `Add 3-Piece Stack (₹${total})`;
-        });
-      });
-    }
-
-    if (heroAddStackBtn) {
-      heroAddStackBtn.addEventListener("click", () => {
-        const trio = getVibeProducts(activeHeroVibe);
-        let addedCount = 0;
-        trio.forEach((item) => {
-          if (item && item.inStock) {
-            addToCart(item.slug, 1);
-            addedCount += 1;
-          }
-        });
-        if (addedCount > 0) {
-          showToast(`Added ${addedCount}-piece ${activeHeroVibe.label} stack to bag`);
-          const prevText = heroAddStackLabel ? heroAddStackLabel.textContent : "";
-          if (heroAddStackLabel) heroAddStackLabel.textContent = `Added ${addedCount} Pieces ✓`;
-          setTimeout(() => {
-            if (heroAddStackLabel && document.body.contains(heroAddStackLabel)) {
-              const total = getVibeProducts(activeHeroVibe).reduce((sum, item) => sum + item.price, 0);
-              heroAddStackLabel.textContent = prevText || `Add 3-Piece Stack (₹${total})`;
-            }
-          }, 1500);
-        } else {
-          showToast("Some items in this stack are currently sold out");
-        }
-      });
-    }
 
     if (categoriesSwiper) {
       categoriesSwiper.destroy(true, true);

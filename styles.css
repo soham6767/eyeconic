@@ -200,31 +200,6 @@ input[type="checkbox"].accent-primary:checked::before {
   border-radius: 2px;
 }
 
-/* Luxury Hero Seal & Vibe Transitions */
-@keyframes heroSpinSlow {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
-.hero-seal-spin {
-  animation: heroSpinSlow 24s linear infinite;
-}
-
-@keyframes heroFadeRise {
-  from {
-    opacity: 0.35;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.hero-vibe-animate {
-  animation: heroFadeRise 0.35s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
 /* Infinite Flowing Offer Runway Marquee */
 @keyframes offerMarqueeFlow {
   0% { transform: translateX(0); }
