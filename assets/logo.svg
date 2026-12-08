@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 42" width="180" height="42" role="img" aria-label="eyeconic">
+  <defs>
+    <linearGradient id="eyeconicGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D94854"/>
+      <stop offset="55%" stop-color="#E05656"/>
+      <stop offset="100%" stop-color="#EB7A83"/>
+    </linearGradient>
+  </defs>
+  <text x="2" y="30" font-family="'Playfair Display', Georgia, 'Times New Roman', serif" font-weight="700" font-size="31" letter-spacing="-0.8" fill="url(#eyeconicGrad)">eyeconic</text>
+  <circle cx="151" cy="11" r="2.6" fill="#E05656"/>
+</svg>

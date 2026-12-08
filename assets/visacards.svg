@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 310 46" width="310" height="46">
+  <rect x="0.5" y="0.5" width="309" height="45" rx="4" fill="#FFFFFF" stroke="#E5E7EB"/>
+  <!-- VISA -->
+  <rect x="8" y="8" width="52" height="30" rx="4" fill="#1A1F71"/>
+  <text x="34" y="28" text-anchor="middle" font-family="Arial, sans-serif" font-weight="800" font-style="italic" font-size="13" fill="#FFFFFF">VISA</text>
+  <!-- Mastercard -->
+  <rect x="66" y="8" width="52" height="30" rx="4" fill="#111827"/>
+  <circle cx="86" cy="23" r="9" fill="#EB001B"/>
+  <circle cx="98" cy="23" r="9" fill="#F79E1B" fill-opacity="0.88"/>
+  <!-- BAJAJ -->
+  <rect x="124" y="8" width="52" height="30" rx="4" fill="#0066B2"/>
+  <text x="150" y="26" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="10" fill="#FFFFFF">BAJAJ</text>
+  <!-- Maestro -->
+  <rect x="182" y="8" width="52" height="30" rx="4" fill="#1F2937"/>
+  <circle cx="202" cy="23" r="9" fill="#EB001B"/>
+  <circle cx="214" cy="23" r="9" fill="#00A1DF" fill-opacity="0.88"/>
+  <!-- RuPay -->
+  <rect x="240" y="8" width="62" height="30" rx="4" fill="#FFFFFF" stroke="#E5E7EB"/>
+  <text x="266" y="27" text-anchor="middle" font-family="Arial, sans-serif" font-weight="800" font-style="italic" font-size="12" fill="#1A1F71">RuPay</text>
+  <polygon points="289,16 296,23 289,30" fill="#097939"/>
+  <polygon points="293,16 300,23 293,30" fill="#ED752E"/>
+</svg>

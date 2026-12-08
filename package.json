@@ -1,0 +1,10 @@
+{
+  "name": "eyeconic-storefront",
+  "version": "1.0.0",
+  "description": "Eyeconic jewelry & accessories e-commerce storefront",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  }
+}
