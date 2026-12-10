@@ -3,7 +3,8 @@ const fs = require("fs");
 const path = require("path");
 
 const PORT = process.env.PORT || 3000;
-const ROOT = __dirname;
+const ROOT = path.resolve(__dirname);
+const MAX_POST_BYTES = 16 * 1024;
 
 // Load optional local .env or .env.local variables for local Razorpay testing
 [".env", ".env.local"].forEach((envFile) => {
@@ -36,54 +37,125 @@ const MIME_TYPES = {
   ".ico": "image/x-icon"
 };
 
+const SECURITY_HEADERS = {
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://checkout.razorpay.com https://api.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob: https://cdn.xpress.site https://*.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://inolzqwmaewoqmocyynt.supabase.co https://formsubmit.co https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self' https://api.razorpay.com https://checkout.razorpay.com; frame-ancestors 'none'"
+};
+
+const BLOCKED_STATIC_PATHS = new Set([
+  "/server.js",
+  "/supabase-schema.sql",
+  "/package.json",
+  "/package-lock.json",
+  "/netlify.toml",
+  "/vercel.json",
+  "/.gitignore",
+  "/.env"
+]);
+
+function isBlockedStaticPath(urlPath) {
+  const lower = urlPath.toLowerCase();
+  if (BLOCKED_STATIC_PATHS.has(lower)) return true;
+  if (lower.startsWith("/.env") || lower.startsWith("/.git")) return true;
+  if (lower.startsWith("/netlify/") || lower.startsWith("/tests/")) return true;
+  if (lower.endsWith(".sql")) return true;
+  return false;
+}
+
 const LOCAL_FUNCTIONS = {
   "/.netlify/functions/razorpay-create-order": require("./netlify/functions/razorpay-create-order"),
   "/.netlify/functions/razorpay-verify-payment": require("./netlify/functions/razorpay-verify-payment")
 };
 
 function handleNetlifyFunctionLocal(req, res, fnModule) {
-  let rawBody = "";
+  let byteCount = 0;
+  const chunks = [];
+  let aborted = false;
+
   req.on("data", (chunk) => {
-    rawBody += chunk;
+    if (aborted) return;
+    byteCount += chunk.length;
+    if (byteCount > MAX_POST_BYTES) {
+      aborted = true;
+      res.writeHead(413, { "Content-Type": "application/json", ...SECURITY_HEADERS });
+      res.end(JSON.stringify({ error: "Request payload too large" }));
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
   });
+
   req.on("end", async () => {
+    if (aborted) return;
     try {
+      const rawBody = Buffer.concat(chunks).toString("utf8");
       const result = await fnModule.handler({
         httpMethod: req.method,
         headers: req.headers,
         body: rawBody
       });
       res.writeHead(result.statusCode || 200, {
+        ...SECURITY_HEADERS,
         ...(result.headers || { "Content-Type": "application/json" }),
         "Cache-Control": "no-store"
       });
       res.end(result.body || "");
     } catch (err) {
-      res.writeHead(500, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: err.message || "Local function execution error" }));
+      res.writeHead(500, { "Content-Type": "application/json", ...SECURITY_HEADERS });
+      res.end(JSON.stringify({ error: "Local function execution error" }));
     }
   });
 }
 
 const server = http.createServer((req, res) => {
-  const urlPath = (req.url || "/").split("?")[0];
+  const rawUrlPath = (req.url || "/").split("?")[0];
+  let urlPath = "/";
+  try {
+    urlPath = decodeURIComponent(rawUrlPath);
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
+    res.end("Bad Request");
+    return;
+  }
 
   if (LOCAL_FUNCTIONS[urlPath]) {
     handleNetlifyFunctionLocal(req, res, LOCAL_FUNCTIONS[urlPath]);
     return;
   }
 
-  const safePath = path.normalize(urlPath).replace(/^(\.\.[/\\])+/, "");
-  const filePath = path.join(ROOT, safePath === "/" ? "index.html" : safePath);
+  if (isBlockedStaticPath(urlPath)) {
+    const notFoundPath = path.join(ROOT, "404.html");
+    res.writeHead(404, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...SECURITY_HEADERS
+    });
+    fs.createReadStream(notFoundPath).pipe(res);
+    return;
+  }
 
-  fs.stat(filePath, (err, stats) => {
+  const relativePath = urlPath === "/" ? "index.html" : urlPath.replace(/^[/\\]+/, "");
+  const resolvedPath = path.resolve(ROOT, relativePath);
+  if (resolvedPath !== ROOT && !resolvedPath.startsWith(ROOT + path.sep)) {
+    res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
+    res.end("Forbidden");
+    return;
+  }
+
+  fs.stat(resolvedPath, (err, stats) => {
     if (!err && stats.isFile()) {
-      const ext = path.extname(filePath).toLowerCase();
+      const ext = path.extname(resolvedPath).toLowerCase();
       res.writeHead(200, {
         "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-        "Cache-Control": "no-store, no-cache, must-revalidate"
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        ...SECURITY_HEADERS
       });
-      fs.createReadStream(filePath).pipe(res);
+      fs.createReadStream(resolvedPath).pipe(res);
       return;
     }
 
@@ -91,12 +163,17 @@ const server = http.createServer((req, res) => {
     const indexFile = path.join(ROOT, "index.html");
     res.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8",
-      "Cache-Control": "no-store, no-cache, must-revalidate"
+      "Cache-Control": "no-store, no-cache, must-revalidate",
+      ...SECURITY_HEADERS
     });
     fs.createReadStream(indexFile).pipe(res);
   });
 });
 
-server.listen(PORT, "127.0.0.1", () => {
-  console.log(`Eyeconic storefront running at http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  server.listen(PORT, "127.0.0.1", () => {
+    console.log(`Eyeconic storefront running at http://localhost:${PORT}`);
+  });
+}
+
+module.exports = { server, isBlockedStaticPath };

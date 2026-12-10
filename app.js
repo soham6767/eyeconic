@@ -35,7 +35,42 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function safeJsonParseLocal(rawText, fallback) {
+    if (!rawText || typeof rawText !== "string") return fallback;
+    try {
+      return JSON.parse(rawText, (key, value) => {
+        if (key === "__proto__" || key === "constructor" || key === "prototype") {
+          return undefined;
+        }
+        return value;
+      });
+    } catch {
+      return fallback;
+    }
+  }
+
+  function sanitizeTelHref(phone) {
+    return String(phone || "").replace(/[^0-9+\-\s()]/g, "").slice(0, 25);
+  }
+
+  function isValidUuid(val) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || "").trim());
+  }
+
+  function parseJwtPayload(token) {
+    try {
+      const parts = String(token || "").split(".");
+      if (parts.length !== 3) return null;
+      const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+      const padded = base64 + "===".slice((base64.length + 3) % 4);
+      return safeJsonParseLocal(atob(padded), null);
+    } catch {
+      return null;
+    }
   }
 
   function formatINR(num) {
@@ -126,23 +161,42 @@
   }
 
   function loadAdminSession() {
+    localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
     try {
-      const raw = JSON.parse(localStorage.getItem(ADMIN_SESSION_STORAGE_KEY) || "null");
-      if (raw && raw.access_token && (!raw.expires_at || Date.now() < raw.expires_at)) {
-        return raw;
+      const raw = safeJsonParseLocal(sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY), null);
+      if (raw && typeof raw.access_token === "string") {
+        const claims = parseJwtPayload(raw.access_token);
+        const tokenEmail = claims && typeof claims.email === "string" ? claims.email.toLowerCase() : "";
+        const isNotExpired = claims && typeof claims.exp === "number" && claims.exp * 1000 > Date.now() + 10000;
+        if (isNotExpired && tokenEmail === OWNER_NOTIFICATION_EMAIL.toLowerCase()) {
+          return raw;
+        }
       }
     } catch {}
-    localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+    sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
     return null;
   }
 
   function saveAdminSession(session) {
-    if (!session) {
-      localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+    localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+    if (!session || !session.access_token) {
+      sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
       return;
     }
-    const expiresAt = session.expires_in ? Date.now() + (session.expires_in - 60) * 1000 : Date.now() + 3500 * 1000;
-    localStorage.setItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify({ ...session, expires_at: expiresAt }));
+    const claims = parseJwtPayload(session.access_token);
+    const expiresAt =
+      claims && typeof claims.exp === "number"
+        ? claims.exp * 1000
+        : session.expires_in
+          ? Date.now() + (session.expires_in - 60) * 1000
+          : Date.now() + 3500 * 1000;
+    sessionStorage.setItem(
+      ADMIN_SESSION_STORAGE_KEY,
+      JSON.stringify({
+        access_token: session.access_token,
+        expires_at: expiresAt
+      })
+    );
   }
 
   async function supabaseAdminSignIn(email, password) {
@@ -158,8 +212,27 @@
     if (!res.ok) {
       throw new Error(data.error_description || data.msg || data.message || "Invalid email or password");
     }
+    const claims = parseJwtPayload(data.access_token);
+    const signedInEmail = claims && typeof claims.email === "string" ? claims.email.toLowerCase() : "";
+    if (signedInEmail !== OWNER_NOTIFICATION_EMAIL.toLowerCase()) {
+      throw new Error("Unauthorized account for Eyeconic Admin");
+    }
     saveAdminSession(data);
     return data;
+  }
+
+  async function supabaseAdminSignOut(accessToken) {
+    saveAdminSession(null);
+    if (!accessToken) return;
+    try {
+      await fetch(`${SUPABASE_URL}/auth/v1/logout`, {
+        method: "POST",
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${accessToken}`
+        }
+      });
+    } catch {}
   }
 
   async function supabaseAdminFetchOrders(accessToken) {
@@ -181,6 +254,13 @@
   }
 
   async function supabaseAdminUpdateOrder(accessToken, rowId, patch) {
+    if (!isValidUuid(rowId)) {
+      throw new Error("Invalid order identifier");
+    }
+    const allowedPatch = {
+      status: String(patch.status || "").trim().slice(0, 140),
+      tracking_note: String(patch.tracking_note || "").trim().slice(0, 200)
+    };
     const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(rowId)}`, {
       method: "PATCH",
       headers: {
@@ -189,7 +269,7 @@
         Authorization: `Bearer ${accessToken}`,
         Prefer: "return=minimal"
       },
-      body: JSON.stringify(patch)
+      body: JSON.stringify(allowedPatch)
     });
     if (!res.ok) {
       let msg = `Update failed (${res.status})`;
@@ -203,6 +283,9 @@
   }
 
   async function supabaseAdminDeleteOrder(accessToken, rowId) {
+    if (!isValidUuid(rowId)) {
+      throw new Error("Invalid order identifier");
+    }
     const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(rowId)}`, {
       method: "DELETE",
       headers: {
@@ -306,12 +389,19 @@
 
   // --- Cart Storage ---
   function loadCart() {
-    try {
-      const raw = localStorage.getItem(CART_STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
+    const parsed = safeJsonParseLocal(localStorage.getItem(CART_STORAGE_KEY), []);
+    if (!Array.isArray(parsed)) return [];
+    const cleaned = [];
+    for (const item of parsed) {
+      if (!item || typeof item.slug !== "string") continue;
+      const product = getProductBySlug(item.slug);
+      if (!product || !product.inStock) continue;
+      const qtyNum = Math.floor(Number(item.qty));
+      if (!Number.isFinite(qtyNum) || qtyNum < 1) continue;
+      const maxQty = Math.max(1, product.qty || 10);
+      cleaned.push({ slug: product.slug, qty: Math.min(maxQty, qtyNum) });
     }
+    return cleaned;
   }
 
   function saveCart(cart) {
@@ -337,14 +427,15 @@
 
   function addToCart(slug, qty = 1) {
     const product = getProductBySlug(slug);
-    if (!product || !product.inStock) return;
+    const addQty = Math.floor(Number(qty));
+    if (!product || !product.inStock || !Number.isFinite(addQty) || addQty < 1) return;
     const cart = loadCart();
     const existing = cart.find((item) => item.slug === slug);
     const maxQty = Math.max(1, product.qty || 10);
     if (existing) {
-      existing.qty = Math.min(maxQty, existing.qty + qty);
+      existing.qty = Math.min(maxQty, existing.qty + addQty);
     } else {
-      cart.push({ slug, qty: Math.min(maxQty, qty) });
+      cart.push({ slug, qty: Math.min(maxQty, addQty) });
     }
     saveCart(cart);
     showToast(`Added "${product.name}" to cart`);
@@ -352,12 +443,13 @@
 
   function setCartQty(slug, qty) {
     const product = getProductBySlug(slug);
+    const nextQty = Math.floor(Number(qty));
     let cart = loadCart();
-    if (qty <= 0) {
+    if (!Number.isFinite(nextQty) || nextQty <= 0) {
       cart = cart.filter((i) => i.slug !== slug);
     } else {
       const maxQty = product ? Math.max(1, product.qty || 10) : 10;
-      cart = cart.map((i) => (i.slug === slug ? { ...i, qty: Math.min(maxQty, qty) } : i));
+      cart = cart.map((i) => (i.slug === slug ? { ...i, qty: Math.min(maxQty, nextQty) } : i));
     }
     saveCart(cart);
   }
@@ -1661,18 +1753,19 @@
         }
       };
 
-      const orderId = "EYE-" + Math.floor(100000 + Math.random() * 900000);
       const email = document.getElementById("checkoutEmail").value.trim();
       const phone = document.getElementById("checkoutPhone").value.trim();
       const name = document.getElementById("checkoutName").value.trim();
       const shippingAddress = document.getElementById("checkoutAddress").value.trim();
-      const orderItems = cart.map(({ product, qty }) => ({
+      const requestItems = cart.map(({ product, qty }) => ({
         slug: product.slug,
-        name: product.name,
-        price: product.price,
-        qty,
-        lineTotal: Number((product.price * qty).toFixed(2))
+        qty
       }));
+
+      if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || phone.replace(/\D/g, "").length < 6 || shippingAddress.length < 5) {
+        showCheckoutError("Please enter a valid name, email, phone number, and complete shipping address.");
+        return;
+      }
 
       if (!window.Razorpay) {
         showCheckoutError("Razorpay checkout failed to load. Please refresh the page and try again.");
@@ -1690,13 +1783,13 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            amountInINR: discountInfo.finalTotal,
-            receipt: orderId,
-            notes: { customer_name: name, email, phone }
+            items: requestItems,
+            couponCode: manualCoupon,
+            customer: { name, email, phone, address: shippingAddress }
           })
         });
         const createData = await createRes.json().catch(() => ({}));
-        if (!createRes.ok || !createData.razorpayOrderId || !createData.keyId) {
+        if (!createRes.ok || !createData.razorpayOrderId || !createData.keyId || !createData.orderToken) {
           throw new Error(createData.error || `Could not start payment (${createRes.status})`);
         }
         rzpOrder = createData;
@@ -1705,12 +1798,13 @@
         return;
       }
 
+      const serverOrderId = rzpOrder.orderId || "";
       const rzp = new window.Razorpay({
         key: rzpOrder.keyId,
         amount: rzpOrder.amount,
         currency: rzpOrder.currency || "INR",
         name: "Eyeconic",
-        description: `Order ${orderId}`,
+        description: `Order ${serverOrderId}`,
         image: `${window.location.origin}/assets/eyeconic-logo.jpg`,
         order_id: rzpOrder.razorpayOrderId,
         prefill: {
@@ -1719,7 +1813,7 @@
           contact: phone
         },
         notes: {
-          eyeconic_order_id: orderId
+          eyeconic_order_id: serverOrderId
         },
         theme: {
           color: "#471D1F"
@@ -1741,51 +1835,38 @@
               body: JSON.stringify({
                 razorpay_order_id: rzpResponse.razorpay_order_id,
                 razorpay_payment_id: rzpResponse.razorpay_payment_id,
-                razorpay_signature: rzpResponse.razorpay_signature
+                razorpay_signature: rzpResponse.razorpay_signature,
+                orderToken: rzpOrder.orderToken
               })
             });
             const verifyData = await verifyRes.json().catch(() => ({}));
-            if (!verifyRes.ok || !verifyData.verified) {
+            if (!verifyRes.ok || !verifyData.verified || !verifyData.order) {
               throw new Error(verifyData.error || "Payment verification failed");
             }
 
+            const orderPayload = verifyData.order;
             const paymentId = verifyData.paymentId || rzpResponse.razorpay_payment_id;
-            const paymentMethodLabel = `Razorpay Paid (${paymentId})`;
-            const initialStatus = "Payment Verified (Razorpay) — Preparing for Dispatch (2–3 working days)";
-
-            const orderPayload = {
-              order_id: orderId,
-              customer_name: name,
-              email,
-              phone,
-              shipping_address: shippingAddress,
-              items: orderItems,
-              subtotal,
-              discount_percent: discountInfo.discountPercent,
-              discount_amount: discountInfo.discountAmount,
-              coupon_code: discountInfo.effectiveCode || null,
-              total: discountInfo.finalTotal,
-              payment_method: paymentMethodLabel,
-              status: initialStatus
-            };
-            await supabasePlaceOrder(orderPayload);
+            const confirmedOrderId = orderPayload.order_id || serverOrderId;
+            if (!verifyData.orderSavedInDb) {
+              await supabasePlaceOrder(orderPayload);
+            }
             const emailStatus = await sendOrderEmailNotification(orderPayload);
 
-            const orders = JSON.parse(localStorage.getItem(ORDERS_STORAGE_KEY) || "[]");
+            const orders = safeJsonParseLocal(localStorage.getItem(ORDERS_STORAGE_KEY), []);
             orders.push({
-              id: orderId,
-              name,
-              email,
-              phone,
-              address: shippingAddress,
-              items: orderItems,
-              subtotal,
-              discountPercent: discountInfo.discountPercent,
-              discountAmount: discountInfo.discountAmount,
-              couponCode: discountInfo.effectiveCode || null,
-              total: discountInfo.finalTotal,
-              paymentMethod: paymentMethodLabel,
-              status: initialStatus,
+              id: confirmedOrderId,
+              name: orderPayload.customer_name,
+              email: orderPayload.email,
+              phone: orderPayload.phone,
+              address: orderPayload.shipping_address,
+              items: orderPayload.items,
+              subtotal: orderPayload.subtotal,
+              discountPercent: orderPayload.discount_percent,
+              discountAmount: orderPayload.discount_amount,
+              couponCode: orderPayload.coupon_code || null,
+              total: orderPayload.total,
+              paymentMethod: orderPayload.payment_method,
+              status: orderPayload.status,
               createdAt: new Date().toISOString()
             });
             localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
@@ -1799,15 +1880,15 @@
                     <i class="fas fa-check text-2xl"></i>
                   </div>
                   <h1 class="font-urbanist font-semibold text-2xl md:text-3xl text-foreground mb-2">Payment Verified &amp; Order Confirmed!</h1>
-                  <p class="font-ibm-plex-sans text-sm text-muted mb-4">Thank you for shopping with Eyeconic, ${escapeHtml(name)}.</p>
+                  <p class="font-ibm-plex-sans text-sm text-muted mb-4">Thank you for shopping with Eyeconic, ${escapeHtml(orderPayload.customer_name)}.</p>
                   <div class="bg-[#EEE2D4] border border-border rounded-lg p-4 text-left text-xs font-ibm-plex-sans space-y-1.5 mb-6">
-                    <p><span class="text-subtle">Order ID:</span> <strong class="text-foreground">${orderId}</strong></p>
+                    <p><span class="text-subtle">Order ID:</span> <strong class="text-foreground">${escapeHtml(confirmedOrderId)}</strong></p>
                     <p><span class="text-subtle">Payment ID:</span> <span class="font-mono text-green-700 font-semibold">${escapeHtml(paymentId)}</span></p>
-                    <p><span class="text-subtle">Name:</span> ${escapeHtml(name)} (${escapeHtml(phone)})</p>
-                    <p><span class="text-subtle">Email:</span> ${escapeHtml(email)}</p>
-                    <p><span class="text-subtle">Address:</span> ${escapeHtml(shippingAddress)}</p>
-                    ${discountInfo.discountPercent > 0 ? `<p class="text-green-700 font-medium"><span class="text-subtle">Discount Applied:</span> ${discountInfo.discountPercent}% OFF (${escapeHtml(discountInfo.effectiveCode)}) · Saved ₹${formatINR(discountInfo.discountAmount)}</p>` : ""}
-                    <p><span class="text-subtle">Total Paid:</span> ₹${formatINR(discountInfo.finalTotal)}</p>
+                    <p><span class="text-subtle">Name:</span> ${escapeHtml(orderPayload.customer_name)} (${escapeHtml(orderPayload.phone)})</p>
+                    <p><span class="text-subtle">Email:</span> ${escapeHtml(orderPayload.email)}</p>
+                    <p><span class="text-subtle">Address:</span> ${escapeHtml(orderPayload.shipping_address)}</p>
+                    ${orderPayload.discount_percent > 0 ? `<p class="text-green-700 font-medium"><span class="text-subtle">Discount Applied:</span> ${orderPayload.discount_percent}% OFF (${escapeHtml(orderPayload.coupon_code)}) · Saved ₹${formatINR(orderPayload.discount_amount)}</p>` : ""}
+                    <p><span class="text-subtle">Total Paid:</span> ₹${formatINR(orderPayload.total)}</p>
                     <p><span class="text-subtle">Dispatch:</span> Within 2–3 working days via India Post</p>
                     ${emailStatus.sent ? `<p class="text-green-700 font-medium"><i class="fas fa-envelope-open-text mr-1"></i> Store notification email sent</p>` : ""}
                   </div>
@@ -1988,8 +2069,8 @@
     }, 15000);
 
     document.getElementById("adminRefreshBtn").addEventListener("click", renderAdmin);
-    document.getElementById("adminLogoutBtn").addEventListener("click", () => {
-      saveAdminSession(null);
+    document.getElementById("adminLogoutBtn").addEventListener("click", async () => {
+      await supabaseAdminSignOut(session.access_token);
       renderAdmin();
     });
 
@@ -2036,7 +2117,7 @@
                     <div>
                       <span class="font-mono font-bold text-sm text-[#471D1F]">${escapeHtml(order.order_id)}</span>
                       <span class="text-xs text-[#6E534F] ml-2">${escapeHtml(dateStr)}</span>
-                      <p class="text-sm font-semibold text-[#32191D] mt-1">${escapeHtml(order.customer_name)} · <a href="tel:${escapeHtml(order.phone)}" class="underline">${escapeHtml(order.phone)}</a> · ${escapeHtml(order.email)}</p>
+                      <p class="text-sm font-semibold text-[#32191D] mt-1">${escapeHtml(order.customer_name)} · <a href="tel:${escapeHtml(sanitizeTelHref(order.phone))}" class="underline">${escapeHtml(order.phone)}</a> · ${escapeHtml(order.email)}</p>
                       <p class="text-xs text-[#471D1F] mt-0.5"><i class="fas fa-map-marker-alt mr-1"></i> ${escapeHtml(order.shipping_address)}</p>
                     </div>
                     <div class="text-right">
@@ -2146,7 +2227,7 @@
     }
 
     function updateSuggestions() {
-      const q = inputEl.value.trim();
+      const q = inputEl.value.trim().slice(0, 100);
       if (!q) {
         dropdownEl.classList.add("hidden");
         return;
@@ -2302,10 +2383,16 @@
       return;
     }
 
-    const orders = JSON.parse(localStorage.getItem(ORDERS_STORAGE_KEY) || "[]");
-    const found = orders.find(
-      (o) => o.id.toLowerCase() === orderId.toLowerCase() && (o.email.toLowerCase() === contact.toLowerCase() || o.phone === contact)
-    );
+    const orders = safeJsonParseLocal(localStorage.getItem(ORDERS_STORAGE_KEY), []);
+    const found = Array.isArray(orders)
+      ? orders.find(
+          (o) =>
+            o &&
+            typeof o.id === "string" &&
+            o.id.toLowerCase() === orderId.toLowerCase() &&
+            ((typeof o.email === "string" && o.email.toLowerCase() === contact.toLowerCase()) || o.phone === contact)
+        )
+      : null;
 
     if (found) {
       trackStatusBox.className = "rounded-lg p-3.5 text-xs font-ibm-plex-sans bg-green-50 text-green-800 border border-green-200";

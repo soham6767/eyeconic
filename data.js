@@ -1,4 +1,4 @@
-window.EYECONIC_DATA = (() => {
+const EYECONIC_DATA = (() => {
   const CDN_BASE = "https://cdn.xpress.site/6a05cec8e6a230b809cfbbda/";
 
   const categories = [
@@ -447,3 +447,10 @@ window.EYECONIC_DATA = (() => {
     policies
   };
 })();
+
+if (typeof window !== "undefined") {
+  window.EYECONIC_DATA = EYECONIC_DATA;
+}
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = EYECONIC_DATA;
+}
