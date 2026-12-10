@@ -3,6 +3,10 @@
   const CART_STORAGE_KEY = "eyeconic_cart_v1";
   const ORDERS_STORAGE_KEY = "eyeconic_orders_v1";
   const COUPON_STORAGE_KEY = "eyeconic_coupon_v1";
+  const ADMIN_SESSION_STORAGE_KEY = "eyeconic_admin_session_v1";
+  const SUPABASE_URL = "https://inolzqwmaewoqmocyynt.supabase.co";
+  const SUPABASE_KEY = "sb_publishable_J5416kZxGoNm542sBRSBzw_u9yHXa7f";
+  const OWNER_NOTIFICATION_EMAIL = "sohamchandanshive9@gmail.com";
   const STORE_COUPONS = [
     { code: "EYE10", minExclusive: 499, discountPercent: 10, label: "10% OFF on orders above ₹499" },
     { code: "EYE15", minExclusive: 799, discountPercent: 15, label: "15% OFF on orders above ₹799" }
@@ -80,6 +84,168 @@
       tierReason,
       isAutoApplied: discountPercent > 0 && (!matchedManual || matchedManual.code === activeCode)
     };
+  }
+
+  // --- Supabase Client Helpers (Publishable Key + RLS) ---
+  async function supabasePlaceOrder(payload) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/orders`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: SUPABASE_KEY,
+        Prefer: "return=minimal"
+      },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      let msg = `Supabase error (${res.status})`;
+      try {
+        const errBody = await res.json();
+        if (errBody && errBody.message) msg = errBody.message;
+      } catch {}
+      throw new Error(msg);
+    }
+    return true;
+  }
+
+  async function supabaseTrackOrder(orderId, contact) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/track_eyeconic_order`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: SUPABASE_KEY
+      },
+      body: JSON.stringify({
+        p_order_id: orderId,
+        p_contact: contact
+      })
+    });
+    if (!res.ok) return null;
+    const rows = await res.json();
+    return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  }
+
+  function loadAdminSession() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(ADMIN_SESSION_STORAGE_KEY) || "null");
+      if (raw && raw.access_token && (!raw.expires_at || Date.now() < raw.expires_at)) {
+        return raw;
+      }
+    } catch {}
+    localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+    return null;
+  }
+
+  function saveAdminSession(session) {
+    if (!session) {
+      localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+      return;
+    }
+    const expiresAt = session.expires_in ? Date.now() + (session.expires_in - 60) * 1000 : Date.now() + 3500 * 1000;
+    localStorage.setItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify({ ...session, expires_at: expiresAt }));
+  }
+
+  async function supabaseAdminSignIn(email, password) {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: SUPABASE_KEY
+      },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error_description || data.msg || data.message || "Invalid email or password");
+    }
+    saveAdminSession(data);
+    return data;
+  }
+
+  async function supabaseAdminFetchOrders(accessToken) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?select=*&order=created_at.desc`, {
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${accessToken}`
+      }
+    });
+    if (res.status === 401) {
+      saveAdminSession(null);
+      throw new Error("Session expired. Please sign in again.");
+    }
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message || "Could not load orders");
+    }
+    return Array.isArray(data) ? data : [];
+  }
+
+  async function supabaseAdminUpdateOrder(accessToken, rowId, patch) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(rowId)}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${accessToken}`,
+        Prefer: "return=minimal"
+      },
+      body: JSON.stringify(patch)
+    });
+    if (!res.ok) {
+      let msg = `Update failed (${res.status})`;
+      try {
+        const err = await res.json();
+        if (err && err.message) msg = err.message;
+      } catch {}
+      throw new Error(msg);
+    }
+    return true;
+  }
+
+  async function sendOrderEmailNotification(order) {
+    try {
+      const itemsSummary = (order.items || [])
+        .map((it) => `${it.qty}x ${it.name} (Rs.${formatINR(it.lineTotal || it.price * it.qty)})`)
+        .join(" | ");
+      const discountLine =
+        order.discount_percent > 0
+          ? `${order.discount_percent}% OFF (${order.coupon_code || "AUTO"}) - Saved Rs.${formatINR(order.discount_amount)}`
+          : "None";
+
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+      const res = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(OWNER_NOTIFICATION_EMAIL)}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        signal: controller ? controller.signal : undefined,
+        body: JSON.stringify({
+          _subject: `New Eyeconic Order ${order.order_id} - Rs.${formatINR(order.total)}`,
+          _template: "table",
+          _replyto: order.email,
+          Order_ID: order.order_id,
+          Customer_Name: order.customer_name,
+          Phone: order.phone,
+          Email: order.email,
+          Shipping_Address: order.shipping_address,
+          Items: itemsSummary,
+          Subtotal: `Rs.${formatINR(order.subtotal)}`,
+          Discount: discountLine,
+          Total_Payable: `Rs.${formatINR(order.total)}`,
+          Status: order.status
+        })
+      });
+      if (timer) clearTimeout(timer);
+      const result = await res.json().catch(() => null);
+      if (res.ok && result && (result.success === true || result.success === "true")) {
+        return { sent: true, message: "Store owner notified by email" };
+      }
+      return { sent: false, message: (result && result.message) || `Email status ${res.status}` };
+    } catch (err) {
+      return { sent: false, message: err.message || "Email notification skipped" };
+    }
   }
 
   function getCategoryBySlug(slug) {
@@ -1361,9 +1527,10 @@
                 <p class="text-xs font-ibm-plex-sans font-medium text-foreground">Express Order Details</p>
                 <input type="text" id="checkoutName" required placeholder="Full Name" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
                 <input type="email" id="checkoutEmail" required placeholder="Email Address" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                <input type="tel" id="checkoutPhone" required placeholder="Phone Number" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                <textarea id="checkoutAddress" required rows="2" placeholder="Full Shipping Address & PIN Code" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary"></textarea>
-                <button type="submit" class="w-full h-11 rounded bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+                <input type="tel" id="checkoutPhone" required placeholder="Phone Number (WhatsApp / Call)" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                <textarea id="checkoutAddress" required rows="2" placeholder="Full Shipping Address &amp; PIN Code" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary"></textarea>
+                <p id="checkoutErrorBox" class="hidden text-[11px] font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2"></p>
+                <button type="submit" id="checkoutSubmitBtn" class="w-full h-11 rounded bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
                   Place Order • ₹${formatINR(discountInfo.finalTotal)}
                 </button>
               </form>
@@ -1449,24 +1616,75 @@
       });
     });
 
-    document.getElementById("checkoutForm").addEventListener("submit", (e) => {
+    document.getElementById("checkoutForm").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const submitBtn = document.getElementById("checkoutSubmitBtn");
+      const errorBox = document.getElementById("checkoutErrorBox");
+      if (errorBox) errorBox.classList.add("hidden");
+
       const orderId = "EYE-" + Math.floor(100000 + Math.random() * 900000);
       const email = document.getElementById("checkoutEmail").value.trim();
       const phone = document.getElementById("checkoutPhone").value.trim();
       const name = document.getElementById("checkoutName").value.trim();
+      const shippingAddress = document.getElementById("checkoutAddress").value.trim();
+      const orderItems = cart.map(({ product, qty }) => ({
+        slug: product.slug,
+        name: product.name,
+        price: product.price,
+        qty,
+        lineTotal: Number((product.price * qty).toFixed(2))
+      }));
+      const initialStatus = "Order Confirmed — Preparing for Dispatch (2–3 working days)";
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Placing Order...";
+      }
+
+      let emailStatus = { sent: false, message: "" };
+      try {
+        const orderPayload = {
+          order_id: orderId,
+          customer_name: name,
+          email,
+          phone,
+          shipping_address: shippingAddress,
+          items: orderItems,
+          subtotal,
+          discount_percent: discountInfo.discountPercent,
+          discount_amount: discountInfo.discountAmount,
+          coupon_code: discountInfo.effectiveCode || null,
+          total: discountInfo.finalTotal,
+          status: initialStatus
+        };
+        await supabasePlaceOrder(orderPayload);
+        emailStatus = await sendOrderEmailNotification(orderPayload);
+      } catch (err) {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = `Place Order • ₹${formatINR(discountInfo.finalTotal)}`;
+        }
+        if (errorBox) {
+          errorBox.textContent = `Could not submit order (${err.message}). Make sure supabase-schema.sql has been executed in Supabase SQL Editor.`;
+          errorBox.classList.remove("hidden");
+        }
+        return;
+      }
+
       const orders = JSON.parse(localStorage.getItem(ORDERS_STORAGE_KEY) || "[]");
       orders.push({
         id: orderId,
         name,
         email,
         phone,
+        address: shippingAddress,
+        items: orderItems,
         subtotal,
         discountPercent: discountInfo.discountPercent,
         discountAmount: discountInfo.discountAmount,
         couponCode: discountInfo.effectiveCode || null,
         total: discountInfo.finalTotal,
-        status: "Order Confirmed — Preparing for Dispatch (2–3 working days)",
+        status: initialStatus,
         createdAt: new Date().toISOString()
       });
       localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
@@ -1483,10 +1701,13 @@
             <p class="font-ibm-plex-sans text-sm text-muted mb-4">Thank you for shopping with Eyeconic, ${escapeHtml(name)}.</p>
             <div class="bg-[#EEE2D4] border border-border rounded-lg p-4 text-left text-xs font-ibm-plex-sans space-y-1.5 mb-6">
               <p><span class="text-subtle">Order ID:</span> <strong class="text-foreground">${orderId}</strong></p>
+              <p><span class="text-subtle">Name:</span> ${escapeHtml(name)} (${escapeHtml(phone)})</p>
               <p><span class="text-subtle">Email:</span> ${escapeHtml(email)}</p>
+              <p><span class="text-subtle">Address:</span> ${escapeHtml(shippingAddress)}</p>
               ${discountInfo.discountPercent > 0 ? `<p class="text-green-700 font-medium"><span class="text-subtle">Discount Applied:</span> ${discountInfo.discountPercent}% OFF (${escapeHtml(discountInfo.effectiveCode)}) · Saved ₹${formatINR(discountInfo.discountAmount)}</p>` : ""}
-              <p><span class="text-subtle">Total Paid:</span> ₹${formatINR(discountInfo.finalTotal)}</p>
+              <p><span class="text-subtle">Total Payable:</span> ₹${formatINR(discountInfo.finalTotal)}</p>
               <p><span class="text-subtle">Dispatch:</span> Within 2–3 working days via India Post</p>
+              ${emailStatus.sent ? `<p class="text-green-700 font-medium"><i class="fas fa-envelope-open-text mr-1"></i> Store notification email sent</p>` : ""}
             </div>
             <a href="/" data-link class="inline-flex items-center justify-center px-6 py-2.5 rounded-[7px] bg-primary text-primary-foreground text-xs font-ibm-plex-sans font-semibold hover:bg-primary/90">
               Continue Shopping
@@ -1549,6 +1770,208 @@
     `;
   }
 
+  // --- Owner Admin Dashboard View (/admin) ---
+  async function renderAdmin() {
+    document.title = "Owner Orders Dashboard | Eyeconic";
+    setActiveNav("");
+
+    const session = loadAdminSession();
+    if (!session) {
+      appMain.innerHTML = `
+        <section class="bg-background py-12 md:py-16">
+          <div class="max-w-md mx-auto px-4">
+            <div class="bg-[#EEE2D4] border border-border rounded-2xl p-6 sm:p-8 shadow-xl space-y-5">
+              <div class="text-center">
+                <span class="inline-block text-[10px] font-ibm-plex-sans uppercase tracking-[0.22em] text-[#471D1F] mb-1">Store Management</span>
+                <h1 class="font-urbanist font-semibold text-2xl text-[#32191D]">Owner Orders Login</h1>
+                <p class="text-xs font-ibm-plex-sans text-[#6E534F] mt-1">Sign in with your Supabase Admin email &amp; password to view customer orders.</p>
+              </div>
+              <form id="adminLoginForm" class="space-y-3.5">
+                <div>
+                  <label for="adminEmail" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Admin Email</label>
+                  <input type="email" id="adminEmail" required placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+                </div>
+                <div>
+                  <label for="adminPassword" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Password</label>
+                  <input type="password" id="adminPassword" required placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+                </div>
+                <p id="adminLoginError" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
+                <button type="submit" id="adminLoginBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+                  Sign In to Orders
+                </button>
+              </form>
+            </div>
+          </div>
+        </section>
+      `;
+
+      document.getElementById("adminLoginForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById("adminLoginBtn");
+        const errEl = document.getElementById("adminLoginError");
+        errEl.classList.add("hidden");
+        btn.disabled = true;
+        btn.textContent = "Signing In...";
+        try {
+          await supabaseAdminSignIn(
+            document.getElementById("adminEmail").value.trim(),
+            document.getElementById("adminPassword").value
+          );
+          renderAdmin();
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = "Sign In to Orders";
+          errEl.textContent = err.message;
+          errEl.classList.remove("hidden");
+        }
+      });
+      return;
+    }
+
+    appMain.innerHTML = `
+      <section class="bg-background py-8 md:py-12">
+        <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
+          <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+            <div>
+              <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#D7C6B4]">Supabase Live Sync · <span id="adminLastSyncText">Just now</span></span>
+              <h1 class="font-urbanist font-semibold text-2xl md:text-3xl text-[#EEE2D4]">Customer Orders</h1>
+            </div>
+            <div class="flex items-center gap-2.5">
+              <button type="button" id="adminRefreshBtn" class="px-4 py-2 rounded-full bg-[#EEE2D4]/15 border border-[#B09D8F]/45 text-[#EEE2D4] hover:bg-[#EEE2D4] hover:text-[#32191D] text-xs font-ibm-plex-sans font-medium cursor-pointer transition-colors">
+                <i class="fas fa-sync-alt mr-1.5"></i> Refresh Orders
+              </button>
+              <button type="button" id="adminLogoutBtn" class="px-4 py-2 rounded-full bg-[#EEE2D4] text-[#32191D] hover:bg-[#D7C6B4] text-xs font-ibm-plex-sans font-semibold cursor-pointer transition-colors">
+                Sign Out
+              </button>
+            </div>
+          </div>
+          <div id="adminOrdersContent" class="rounded-xl bg-[#D7C6B4] border border-border p-6 text-sm font-ibm-plex-sans text-[#32191D]">
+            Loading live orders from Supabase...
+          </div>
+        </div>
+      </section>
+    `;
+
+    const syncLabelEl = document.getElementById("adminLastSyncText");
+    if (syncLabelEl) {
+      syncLabelEl.textContent = `Synced at ${new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+    }
+
+    if (window._eyeconicAdminTimer) {
+      clearInterval(window._eyeconicAdminTimer);
+    }
+    window._eyeconicAdminTimer = setInterval(() => {
+      const stillOnAdmin = window.location.pathname.replace(/\/+$/, "") === "/admin";
+      const activeTag = document.activeElement ? document.activeElement.tagName : "";
+      if (stillOnAdmin && loadAdminSession() && activeTag !== "INPUT" && activeTag !== "SELECT") {
+        renderAdmin();
+      } else if (!stillOnAdmin) {
+        clearInterval(window._eyeconicAdminTimer);
+        window._eyeconicAdminTimer = null;
+      }
+    }, 15000);
+
+    document.getElementById("adminRefreshBtn").addEventListener("click", renderAdmin);
+    document.getElementById("adminLogoutBtn").addEventListener("click", () => {
+      saveAdminSession(null);
+      renderAdmin();
+    });
+
+    const contentEl = document.getElementById("adminOrdersContent");
+    try {
+      const orders = await supabaseAdminFetchOrders(session.access_token);
+      if (orders.length === 0) {
+        contentEl.innerHTML = `<p class="text-center py-10 text-muted">No customer orders yet. Place a test order from Cart to verify!</p>`;
+        return;
+      }
+
+      const statusOptions = [
+        "Order Confirmed — Preparing for Dispatch (2–3 working days)",
+        "Packed — Ready for India Post Pickup",
+        "Shipped via India Post",
+        "Delivered",
+        "Cancelled"
+      ];
+
+      const totalRevenue = orders.reduce((sum, o) => sum + Number(o.total || 0), 0);
+      contentEl.innerHTML = `
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-4 mb-6">
+          <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
+            <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Total Orders</p>
+            <p class="text-2xl font-bold text-[#32191D] mt-1">${orders.length}</p>
+          </div>
+          <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
+            <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Total Sales</p>
+            <p class="text-2xl font-bold text-[#471D1F] mt-1">₹${formatINR(totalRevenue)}</p>
+          </div>
+          <div class="col-span-2 sm:col-span-1 p-4 rounded-xl bg-[#EEE2D4] border border-border">
+            <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Preparing Dispatch</p>
+            <p class="text-2xl font-bold text-[#32191D] mt-1">${orders.filter((o) => (o.status || "").toLowerCase().includes("preparing") || (o.status || "").toLowerCase().includes("confirmed")).length}</p>
+          </div>
+        </div>
+        <div class="space-y-4">
+          ${orders
+            .map((order) => {
+              const itemsList = Array.isArray(order.items) ? order.items : [];
+              const dateStr = order.created_at ? new Date(order.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "";
+              return `
+                <div class="rounded-xl bg-[#EEE2D4] border border-border p-5 space-y-3" data-admin-order-row="${escapeHtml(order.id)}">
+                  <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border/70 pb-3">
+                    <div>
+                      <span class="font-mono font-bold text-sm text-[#471D1F]">${escapeHtml(order.order_id)}</span>
+                      <span class="text-xs text-[#6E534F] ml-2">${escapeHtml(dateStr)}</span>
+                      <p class="text-sm font-semibold text-[#32191D] mt-1">${escapeHtml(order.customer_name)} · <a href="tel:${escapeHtml(order.phone)}" class="underline">${escapeHtml(order.phone)}</a> · ${escapeHtml(order.email)}</p>
+                      <p class="text-xs text-[#471D1F] mt-0.5"><i class="fas fa-map-marker-alt mr-1"></i> ${escapeHtml(order.shipping_address)}</p>
+                    </div>
+                    <div class="text-right">
+                      <p class="text-lg font-bold text-[#471D1F]">₹${formatINR(order.total)}</p>
+                      ${order.coupon_code ? `<p class="text-[11px] text-green-700 font-medium">${escapeHtml(order.coupon_code)} (${order.discount_percent}% OFF · −₹${formatINR(order.discount_amount)})</p>` : ""}
+                    </div>
+                  </div>
+                  <div class="text-xs text-[#32191D] space-y-1">
+                    <p class="font-semibold text-[#6E534F] uppercase tracking-wider text-[10px]">Items Ordered</p>
+                    ${itemsList.map((it) => `<p>• ${it.qty} × <strong>${escapeHtml(it.name)}</strong> (₹${formatINR(it.lineTotal || it.price * it.qty)})</p>`).join("")}
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-border/70">
+                    <select data-admin-status class="flex-1 min-w-[220px] px-3 py-2 rounded bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
+                      ${statusOptions.map((st) => `<option value="${escapeHtml(st)}" ${order.status === st ? "selected" : ""}>${escapeHtml(st)}</option>`).join("")}
+                    </select>
+                    <input type="text" data-admin-tracking value="${escapeHtml(order.tracking_note || "")}" placeholder="Tracking ID / Note (optional)" class="flex-1 min-w-[180px] px-3 py-2 rounded bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
+                    <button type="button" data-admin-save="${escapeHtml(order.id)}" class="px-4 py-2 rounded bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer">
+                      Save Status
+                    </button>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+
+      contentEl.querySelectorAll("[data-admin-save]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const rowId = btn.dataset.adminSave;
+          const card = btn.closest("[data-admin-order-row]");
+          const status = card.querySelector("[data-admin-status]").value;
+          const tracking_note = card.querySelector("[data-admin-tracking]").value.trim();
+          btn.disabled = true;
+          btn.textContent = "Saving...";
+          try {
+            await supabaseAdminUpdateOrder(session.access_token, rowId, { status, tracking_note });
+            showToast("Order status updated in Supabase");
+          } catch (err) {
+            showToast(err.message);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = "Save Status";
+          }
+        });
+      });
+    } catch (err) {
+      contentEl.innerHTML = `<div class="p-4 rounded-lg bg-red-50 border border-red-200 text-red-700">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
   // --- Router ---
   function renderRoute() {
     const url = new URL(window.location.href);
@@ -1563,6 +1986,8 @@
       renderProductDetail(slug);
     } else if (path === "/cart") {
       renderCart();
+    } else if (path === "/admin") {
+      renderAdmin();
     } else if (policies[path.slice(1)]) {
       renderPolicy(path.slice(1));
     } else {
@@ -1706,7 +2131,7 @@
     trackEmailWrap.classList.add("hidden");
   });
 
-  document.getElementById("trackOrderForm").addEventListener("submit", (e) => {
+  document.getElementById("trackOrderForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const orderId = document.getElementById("trackOrderId").value.trim();
     const contact =
@@ -1718,6 +2143,21 @@
       trackStatusBox.className = "rounded-lg p-3.5 text-xs font-ibm-plex-sans bg-red-50 text-red-700 border border-red-200";
       trackStatusBox.textContent = "Please enter both your Order ID and " + (trackMode === "email" ? "Email Address." : "Phone Number.");
       trackStatusBox.classList.remove("hidden");
+      return;
+    }
+
+    trackStatusBox.className = "rounded-lg p-3.5 text-xs font-ibm-plex-sans bg-[#EEE2D4] text-[#32191D] border border-border";
+    trackStatusBox.textContent = "Checking order status...";
+    trackStatusBox.classList.remove("hidden");
+
+    const remoteOrder = await supabaseTrackOrder(orderId, contact).catch(() => null);
+    if (remoteOrder) {
+      trackStatusBox.className = "rounded-lg p-3.5 text-xs font-ibm-plex-sans bg-green-50 text-green-800 border border-green-200 space-y-1";
+      trackStatusBox.innerHTML = `
+        <p><strong>${escapeHtml(remoteOrder.order_id)}</strong>: ${escapeHtml(remoteOrder.status)}</p>
+        ${remoteOrder.tracking_note ? `<p class="text-[11px]">Tracking: ${escapeHtml(remoteOrder.tracking_note)}</p>` : ""}
+        <p class="text-[11px]">Order Total: ₹${formatINR(remoteOrder.total)}</p>
+      `;
       return;
     }
 
