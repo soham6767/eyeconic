@@ -254,6 +254,7 @@
           Subtotal: `Rs.${formatINR(order.subtotal)}`,
           Discount: discountLine,
           Total_Payable: `Rs.${formatINR(order.total)}`,
+          Payment: order.payment_method || "Razorpay Online",
           Status: order.status
         })
       });
@@ -1544,14 +1545,21 @@
               </div>
 
               <form id="checkoutForm" class="space-y-3 pt-2 border-t border-border">
-                <p class="text-xs font-ibm-plex-sans font-medium text-foreground">Express Order Details</p>
+                <p class="text-xs font-ibm-plex-sans font-medium text-foreground">Express Checkout (Online Payment)</p>
                 <input type="text" id="checkoutName" required placeholder="Full Name" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
                 <input type="email" id="checkoutEmail" required placeholder="Email Address" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
                 <input type="tel" id="checkoutPhone" required placeholder="Phone Number (WhatsApp / Call)" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
                 <textarea id="checkoutAddress" required rows="2" placeholder="Full Shipping Address &amp; PIN Code" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary"></textarea>
+                <div class="rounded-lg bg-[#EEE2D4] border border-border p-3 flex items-center justify-between gap-2 text-xs font-ibm-plex-sans">
+                  <div>
+                    <span class="font-semibold text-[#32191D] block">Razorpay Secure Checkout</span>
+                    <span class="text-[11px] text-[#6E534F]">UPI · GPay · PhonePe · Paytm · Cards · NetBanking</span>
+                  </div>
+                  <i class="fas fa-shield-alt text-[#471D1F] text-base"></i>
+                </div>
                 <p id="checkoutErrorBox" class="hidden text-[11px] font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2"></p>
                 <button type="submit" id="checkoutSubmitBtn" class="w-full h-11 rounded bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
-                  Place Order • ₹${formatINR(discountInfo.finalTotal)}
+                  Pay Online • ₹${formatINR(discountInfo.finalTotal)}
                 </button>
               </form>
             </div>
@@ -1642,6 +1650,17 @@
       const errorBox = document.getElementById("checkoutErrorBox");
       if (errorBox) errorBox.classList.add("hidden");
 
+      const showCheckoutError = (msg) => {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = `Pay Online • ₹${formatINR(discountInfo.finalTotal)}`;
+        }
+        if (errorBox) {
+          errorBox.textContent = msg;
+          errorBox.classList.remove("hidden");
+        }
+      };
+
       const orderId = "EYE-" + Math.floor(100000 + Math.random() * 900000);
       const email = document.getElementById("checkoutEmail").value.trim();
       const phone = document.getElementById("checkoutPhone").value.trim();
@@ -1654,87 +1673,164 @@
         qty,
         lineTotal: Number((product.price * qty).toFixed(2))
       }));
-      const initialStatus = "Order Confirmed — Preparing for Dispatch (2–3 working days)";
 
-      if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = "Placing Order...";
-      }
-
-      let emailStatus = { sent: false, message: "" };
-      try {
-        const orderPayload = {
-          order_id: orderId,
-          customer_name: name,
-          email,
-          phone,
-          shipping_address: shippingAddress,
-          items: orderItems,
-          subtotal,
-          discount_percent: discountInfo.discountPercent,
-          discount_amount: discountInfo.discountAmount,
-          coupon_code: discountInfo.effectiveCode || null,
-          total: discountInfo.finalTotal,
-          status: initialStatus
-        };
-        await supabasePlaceOrder(orderPayload);
-        emailStatus = await sendOrderEmailNotification(orderPayload);
-      } catch (err) {
-        if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.textContent = `Place Order • ₹${formatINR(discountInfo.finalTotal)}`;
-        }
-        if (errorBox) {
-          errorBox.textContent = `Could not submit order (${err.message}). Make sure supabase-schema.sql has been executed in Supabase SQL Editor.`;
-          errorBox.classList.remove("hidden");
-        }
+      if (!window.Razorpay) {
+        showCheckoutError("Razorpay checkout failed to load. Please refresh the page and try again.");
         return;
       }
 
-      const orders = JSON.parse(localStorage.getItem(ORDERS_STORAGE_KEY) || "[]");
-      orders.push({
-        id: orderId,
-        name,
-        email,
-        phone,
-        address: shippingAddress,
-        items: orderItems,
-        subtotal,
-        discountPercent: discountInfo.discountPercent,
-        discountAmount: discountInfo.discountAmount,
-        couponCode: discountInfo.effectiveCode || null,
-        total: discountInfo.finalTotal,
-        status: initialStatus,
-        createdAt: new Date().toISOString()
-      });
-      localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
-      saveCart([]);
-      saveAppliedCoupon("");
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Opening Razorpay...";
+      }
 
-      appMain.innerHTML = `
-        <section class="bg-background py-16">
-          <div class="max-w-lg mx-auto px-6 py-10 bg-[#D7C6B4] border border-border rounded-lg text-center shadow-sm">
-            <div class="w-16 h-16 rounded-full bg-green-100 text-green-600 flex items-center justify-center mx-auto mb-4">
-              <i class="fas fa-check text-2xl"></i>
-            </div>
-            <h1 class="font-urbanist font-semibold text-2xl md:text-3xl text-foreground mb-2">Order Confirmed!</h1>
-            <p class="font-ibm-plex-sans text-sm text-muted mb-4">Thank you for shopping with Eyeconic, ${escapeHtml(name)}.</p>
-            <div class="bg-[#EEE2D4] border border-border rounded-lg p-4 text-left text-xs font-ibm-plex-sans space-y-1.5 mb-6">
-              <p><span class="text-subtle">Order ID:</span> <strong class="text-foreground">${orderId}</strong></p>
-              <p><span class="text-subtle">Name:</span> ${escapeHtml(name)} (${escapeHtml(phone)})</p>
-              <p><span class="text-subtle">Email:</span> ${escapeHtml(email)}</p>
-              <p><span class="text-subtle">Address:</span> ${escapeHtml(shippingAddress)}</p>
-              ${discountInfo.discountPercent > 0 ? `<p class="text-green-700 font-medium"><span class="text-subtle">Discount Applied:</span> ${discountInfo.discountPercent}% OFF (${escapeHtml(discountInfo.effectiveCode)}) · Saved ₹${formatINR(discountInfo.discountAmount)}</p>` : ""}
-              <p><span class="text-subtle">Total Payable:</span> ₹${formatINR(discountInfo.finalTotal)}</p>
-              <p><span class="text-subtle">Dispatch:</span> Within 2–3 working days via India Post</p>
-              ${emailStatus.sent ? `<p class="text-green-700 font-medium"><i class="fas fa-envelope-open-text mr-1"></i> Store notification email sent</p>` : ""}
-            </div>
-            <a href="/" data-link class="inline-flex items-center justify-center px-6 py-2.5 rounded-[7px] bg-primary text-primary-foreground text-xs font-ibm-plex-sans font-semibold hover:bg-primary/90">
-              Continue Shopping
-            </a>
-          </div>
-        </section>
-      `;
+      let rzpOrder;
+      try {
+        const createRes = await fetch("/.netlify/functions/razorpay-create-order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            amountInINR: discountInfo.finalTotal,
+            receipt: orderId,
+            notes: { customer_name: name, email, phone }
+          })
+        });
+        const createData = await createRes.json().catch(() => ({}));
+        if (!createRes.ok || !createData.razorpayOrderId || !createData.keyId) {
+          throw new Error(createData.error || `Could not start payment (${createRes.status})`);
+        }
+        rzpOrder = createData;
+      } catch (err) {
+        showCheckoutError(err.message || "Could not initialize Razorpay checkout.");
+        return;
+      }
+
+      const rzp = new window.Razorpay({
+        key: rzpOrder.keyId,
+        amount: rzpOrder.amount,
+        currency: rzpOrder.currency || "INR",
+        name: "Eyeconic",
+        description: `Order ${orderId}`,
+        image: `${window.location.origin}/assets/eyeconic-logo.jpg`,
+        order_id: rzpOrder.razorpayOrderId,
+        prefill: {
+          name,
+          email,
+          contact: phone
+        },
+        notes: {
+          eyeconic_order_id: orderId
+        },
+        theme: {
+          color: "#471D1F"
+        },
+        modal: {
+          ondismiss: () => {
+            showCheckoutError("Payment cancelled. Your cart is still saved whenever you're ready.");
+          }
+        },
+        handler: async (rzpResponse) => {
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = "Verifying Payment...";
+          }
+          try {
+            const verifyRes = await fetch("/.netlify/functions/razorpay-verify-payment", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                razorpay_order_id: rzpResponse.razorpay_order_id,
+                razorpay_payment_id: rzpResponse.razorpay_payment_id,
+                razorpay_signature: rzpResponse.razorpay_signature
+              })
+            });
+            const verifyData = await verifyRes.json().catch(() => ({}));
+            if (!verifyRes.ok || !verifyData.verified) {
+              throw new Error(verifyData.error || "Payment verification failed");
+            }
+
+            const paymentId = verifyData.paymentId || rzpResponse.razorpay_payment_id;
+            const paymentMethodLabel = `Razorpay Paid (${paymentId})`;
+            const initialStatus = "Payment Verified (Razorpay) — Preparing for Dispatch (2–3 working days)";
+
+            const orderPayload = {
+              order_id: orderId,
+              customer_name: name,
+              email,
+              phone,
+              shipping_address: shippingAddress,
+              items: orderItems,
+              subtotal,
+              discount_percent: discountInfo.discountPercent,
+              discount_amount: discountInfo.discountAmount,
+              coupon_code: discountInfo.effectiveCode || null,
+              total: discountInfo.finalTotal,
+              payment_method: paymentMethodLabel,
+              status: initialStatus
+            };
+            await supabasePlaceOrder(orderPayload);
+            const emailStatus = await sendOrderEmailNotification(orderPayload);
+
+            const orders = JSON.parse(localStorage.getItem(ORDERS_STORAGE_KEY) || "[]");
+            orders.push({
+              id: orderId,
+              name,
+              email,
+              phone,
+              address: shippingAddress,
+              items: orderItems,
+              subtotal,
+              discountPercent: discountInfo.discountPercent,
+              discountAmount: discountInfo.discountAmount,
+              couponCode: discountInfo.effectiveCode || null,
+              total: discountInfo.finalTotal,
+              paymentMethod: paymentMethodLabel,
+              status: initialStatus,
+              createdAt: new Date().toISOString()
+            });
+            localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
+            saveCart([]);
+            saveAppliedCoupon("");
+
+            appMain.innerHTML = `
+              <section class="bg-background py-16">
+                <div class="max-w-lg mx-auto px-6 py-10 bg-[#D7C6B4] border border-border rounded-lg text-center shadow-sm">
+                  <div class="w-16 h-16 rounded-full bg-green-100 text-green-600 flex items-center justify-center mx-auto mb-4">
+                    <i class="fas fa-check text-2xl"></i>
+                  </div>
+                  <h1 class="font-urbanist font-semibold text-2xl md:text-3xl text-foreground mb-2">Payment Verified &amp; Order Confirmed!</h1>
+                  <p class="font-ibm-plex-sans text-sm text-muted mb-4">Thank you for shopping with Eyeconic, ${escapeHtml(name)}.</p>
+                  <div class="bg-[#EEE2D4] border border-border rounded-lg p-4 text-left text-xs font-ibm-plex-sans space-y-1.5 mb-6">
+                    <p><span class="text-subtle">Order ID:</span> <strong class="text-foreground">${orderId}</strong></p>
+                    <p><span class="text-subtle">Payment ID:</span> <span class="font-mono text-green-700 font-semibold">${escapeHtml(paymentId)}</span></p>
+                    <p><span class="text-subtle">Name:</span> ${escapeHtml(name)} (${escapeHtml(phone)})</p>
+                    <p><span class="text-subtle">Email:</span> ${escapeHtml(email)}</p>
+                    <p><span class="text-subtle">Address:</span> ${escapeHtml(shippingAddress)}</p>
+                    ${discountInfo.discountPercent > 0 ? `<p class="text-green-700 font-medium"><span class="text-subtle">Discount Applied:</span> ${discountInfo.discountPercent}% OFF (${escapeHtml(discountInfo.effectiveCode)}) · Saved ₹${formatINR(discountInfo.discountAmount)}</p>` : ""}
+                    <p><span class="text-subtle">Total Paid:</span> ₹${formatINR(discountInfo.finalTotal)}</p>
+                    <p><span class="text-subtle">Dispatch:</span> Within 2–3 working days via India Post</p>
+                    ${emailStatus.sent ? `<p class="text-green-700 font-medium"><i class="fas fa-envelope-open-text mr-1"></i> Store notification email sent</p>` : ""}
+                  </div>
+                  <a href="/" data-link class="inline-flex items-center justify-center px-6 py-2.5 rounded-[7px] bg-primary text-primary-foreground text-xs font-ibm-plex-sans font-semibold hover:bg-primary/90">
+                    Continue Shopping
+                  </a>
+                </div>
+              </section>
+            `;
+          } catch (err) {
+            showCheckoutError(
+              `Payment verification/saving failed (${err.message}). If amount was debited, contact support with Payment ID ${rzpResponse.razorpay_payment_id}.`
+            );
+          }
+        }
+      });
+
+      rzp.on("payment.failed", (resp) => {
+        const reason = (resp && resp.error && resp.error.description) || "Payment failed. Please try again.";
+        showCheckoutError(reason);
+      });
+
+      rzp.open();
     });
   }
 
@@ -1945,6 +2041,7 @@
                     </div>
                     <div class="text-right">
                       <p class="text-lg font-bold text-[#471D1F]">₹${formatINR(order.total)}</p>
+                      ${order.payment_method ? `<p class="text-[11px] font-medium ${String(order.payment_method).toLowerCase().includes("paid") ? "text-green-700" : "text-[#6E534F]"}">${escapeHtml(order.payment_method)}</p>` : ""}
                       ${order.coupon_code ? `<p class="text-[11px] text-green-700 font-medium">${escapeHtml(order.coupon_code)} (${order.discount_percent}% OFF · −₹${formatINR(order.discount_amount)})</p>` : ""}
                     </div>
                   </div>
