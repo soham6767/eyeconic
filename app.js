@@ -202,6 +202,26 @@
     return true;
   }
 
+  async function supabaseAdminDeleteOrder(accessToken, rowId) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(rowId)}`, {
+      method: "DELETE",
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${accessToken}`,
+        Prefer: "return=minimal"
+      }
+    });
+    if (!res.ok) {
+      let msg = `Delete failed (${res.status})`;
+      try {
+        const err = await res.json();
+        if (err && err.message) msg = err.message;
+      } catch {}
+      throw new Error(msg);
+    }
+    return true;
+  }
+
   async function sendOrderEmailNotification(order) {
     try {
       const itemsSummary = (order.items || [])
@@ -1940,6 +1960,9 @@
                     <button type="button" data-admin-save="${escapeHtml(order.id)}" class="px-4 py-2 rounded bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer">
                       Save Status
                     </button>
+                    <button type="button" data-admin-delete="${escapeHtml(order.id)}" data-admin-order-id="${escapeHtml(order.order_id)}" class="px-3.5 py-2 rounded border border-red-300 bg-red-50 hover:bg-red-600 text-red-700 hover:text-white text-xs font-semibold cursor-pointer transition-colors">
+                      <i class="fas fa-trash-alt mr-1"></i> Delete
+                    </button>
                   </div>
                 </div>
               `;
@@ -1964,6 +1987,27 @@
           } finally {
             btn.disabled = false;
             btn.textContent = "Save Status";
+          }
+        });
+      });
+
+      contentEl.querySelectorAll("[data-admin-delete]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const rowId = btn.dataset.adminDelete;
+          const orderCode = btn.dataset.adminOrderId || "this order";
+          if (!window.confirm(`Delete order ${orderCode} permanently from Supabase?`)) {
+            return;
+          }
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i> Deleting...';
+          try {
+            await supabaseAdminDeleteOrder(session.access_token, rowId);
+            showToast(`Deleted order ${orderCode}`);
+            renderAdmin();
+          } catch (err) {
+            showToast(err.message);
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-trash-alt mr-1"></i> Delete';
           }
         });
       });

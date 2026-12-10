@@ -51,6 +51,13 @@ create policy "Authenticated owner can update orders"
   using (true)
   with check (true);
 
+drop policy if exists "Authenticated owner can delete orders" on public.orders;
+create policy "Authenticated owner can delete orders"
+  on public.orders
+  for delete
+  to authenticated
+  using (true);
+
 -- 3. Secure Track Order RPC: only returns status if BOTH Order ID and matching Email or Phone match
 create or replace function public.track_eyeconic_order(p_order_id text, p_contact text)
 returns table (
