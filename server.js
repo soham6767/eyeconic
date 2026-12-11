@@ -4,9 +4,14 @@ const path = require("path");
 
 const PORT = process.env.PORT || 3000;
 const ROOT = path.resolve(__dirname);
+const PUBLIC_DIR = path.resolve(ROOT, "public");
 const MAX_POST_BYTES = 16 * 1024;
 
-// Load optional local .env or .env.local variables for local Razorpay testing
+if (process.env.EYECONIC_DEV === undefined && process.env.NODE_ENV !== "production") {
+  process.env.EYECONIC_DEV = "true";
+}
+
+// Load optional local .env or .env.local variables for local testing
 [".env", ".env.local"].forEach((envFile) => {
   const fullPath = path.join(ROOT, envFile);
   if (!fs.existsSync(fullPath)) return;
@@ -44,7 +49,7 @@ const SECURITY_HEADERS = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://checkout.razorpay.com https://api.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob: https://cdn.xpress.site https://*.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://inolzqwmaewoqmocyynt.supabase.co https://formsubmit.co https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self' https://api.razorpay.com https://checkout.razorpay.com; frame-ancestors 'none'"
+    "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.js https://checkout.razorpay.com https://api.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/swiper@11.2.10/; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob: https://cdn.xpress.site https://*.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://inolzqwmaewoqmocyynt.supabase.co https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self' https://api.razorpay.com https://checkout.razorpay.com; frame-ancestors 'none'"
 };
 
 const BLOCKED_STATIC_PATHS = new Set([
@@ -54,6 +59,8 @@ const BLOCKED_STATIC_PATHS = new Set([
   "/package-lock.json",
   "/netlify.toml",
   "/vercel.json",
+  "/tailwind.config.js",
+  "/tailwind.input.css",
   "/.gitignore",
   "/.env"
 ]);
@@ -69,7 +76,10 @@ function isBlockedStaticPath(urlPath) {
 
 const LOCAL_FUNCTIONS = {
   "/.netlify/functions/razorpay-create-order": require("./netlify/functions/razorpay-create-order"),
-  "/.netlify/functions/razorpay-verify-payment": require("./netlify/functions/razorpay-verify-payment")
+  "/.netlify/functions/razorpay-verify-payment": require("./netlify/functions/razorpay-verify-payment"),
+  "/.netlify/functions/razorpay-webhook": require("./netlify/functions/razorpay-webhook"),
+  "/.netlify/functions/track-order": require("./netlify/functions/track-order"),
+  "/.netlify/functions/contact-submit": require("./netlify/functions/contact-submit")
 };
 
 function handleNetlifyFunctionLocal(req, res, fnModule) {
@@ -97,7 +107,8 @@ function handleNetlifyFunctionLocal(req, res, fnModule) {
       const result = await fnModule.handler({
         httpMethod: req.method,
         headers: req.headers,
-        body: rawBody
+        body: rawBody,
+        remoteIp: (req.socket && req.socket.remoteAddress) || "127.0.0.1"
       });
       res.writeHead(result.statusCode || 200, {
         ...SECURITY_HEADERS,
@@ -129,7 +140,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (isBlockedStaticPath(urlPath)) {
-    const notFoundPath = path.join(ROOT, "404.html");
+    const notFoundPath = path.join(PUBLIC_DIR, "404.html");
     res.writeHead(404, {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
@@ -140,8 +151,8 @@ const server = http.createServer((req, res) => {
   }
 
   const relativePath = urlPath === "/" ? "index.html" : urlPath.replace(/^[/\\]+/, "");
-  const resolvedPath = path.resolve(ROOT, relativePath);
-  if (resolvedPath !== ROOT && !resolvedPath.startsWith(ROOT + path.sep)) {
+  const resolvedPath = path.resolve(PUBLIC_DIR, relativePath);
+  if (resolvedPath !== PUBLIC_DIR && !resolvedPath.startsWith(PUBLIC_DIR + path.sep)) {
     res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
     res.end("Forbidden");
     return;
@@ -159,8 +170,8 @@ const server = http.createServer((req, res) => {
       return;
     }
 
-    // SPA fallback for client routes (/products, /products/:slug, /cart, /admin, /privacy-policy, etc.)
-    const indexFile = path.join(ROOT, "index.html");
+    // SPA fallback for client routes
+    const indexFile = path.join(PUBLIC_DIR, "index.html");
     res.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store, no-cache, must-revalidate",
@@ -176,4 +187,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, isBlockedStaticPath };
+module.exports = { server, isBlockedStaticPath, PUBLIC_DIR };

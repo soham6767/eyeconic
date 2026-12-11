@@ -158,6 +158,18 @@ input[type="checkbox"].accent-primary:checked::before {
   pointer-events: none;
 }
 
+/* Subtle shimmer placeholder for lazy-loaded jewellery photography */
+@keyframes shimmerBg {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.img-shimmer {
+  background: linear-gradient(90deg, #E4D5C5 25%, #EEE2D4 50%, #E4D5C5 75%);
+  background-size: 200% 100%;
+  animation: shimmerBg 1.6s infinite linear;
+}
+
 /* Product Card Hover Effect */
 .product-card {
   transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.35s ease, border-color 0.35s ease;

@@ -1,4 +1,4 @@
-// Netlify Function: Cryptographically verify Razorpay signature + live API payment + persist verified order
+// Netlify Function: Cryptographically verify Razorpay signature + live captured status + atomic Supabase order save
 const crypto = require("crypto");
 const {
   jsonResponse,
@@ -7,15 +7,18 @@ const {
   getClientIp,
   checkRateLimit,
   safeJsonParse,
+  getOrderTokenSecret,
   verifyOrderToken,
-  getSupabaseServerConfig
+  getSupabaseServerConfig,
+  saveOrderIdempotently,
+  sendServerOrderEmail
 } = require("./_security");
 
 const RAZORPAY_ORDER_RE = /^order_[A-Za-z0-9]{1,40}$/;
 const RAZORPAY_PAYMENT_RE = /^pay_[A-Za-z0-9]{1,40}$/;
 const HEX_SIGNATURE_RE = /^[a-f0-9]{64}$/i;
 
-async function verifyRazorpayPaymentStatus(paymentId, expectedOrderId, expectedAmountPaise, keyId, keySecret) {
+async function verifyCapturedPaymentWithRazorpay(paymentId, expectedOrderId, expectedAmountPaise, keyId, keySecret) {
   const authToken = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
   const rzpRes = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
     method: "GET",
@@ -23,7 +26,7 @@ async function verifyRazorpayPaymentStatus(paymentId, expectedOrderId, expectedA
       Authorization: `Basic ${authToken}`
     }
   });
-  const payment = await rzpRes.json().catch(() => null);
+  let payment = await rzpRes.json().catch(() => null);
   if (!rzpRes.ok || !payment || !payment.id) {
     return { ok: false, error: "Could not confirm payment status with Razorpay" };
   }
@@ -33,51 +36,31 @@ async function verifyRazorpayPaymentStatus(paymentId, expectedOrderId, expectedA
   if (payment.currency !== "INR" || Number(payment.amount) !== Number(expectedAmountPaise)) {
     return { ok: false, error: "Paid amount does not match the order total" };
   }
-  if (payment.status !== "captured" && payment.status !== "authorized") {
-    return { ok: false, error: `Payment is not completed (status: ${payment.status || "unknown"})` };
+
+  // If payment landed as authorized (manual capture setting), capture immediately and verify captured status
+  if (payment.status === "authorized") {
+    const capRes = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/capture`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Basic ${authToken}`
+      },
+      body: JSON.stringify({
+        amount: Number(expectedAmountPaise),
+        currency: "INR"
+      })
+    });
+    const capData = await capRes.json().catch(() => null);
+    if (!capRes.ok || !capData || capData.status !== "captured") {
+      return { ok: false, error: "Payment could not be captured yet" };
+    }
+    payment = capData;
+  }
+
+  if (payment.status !== "captured") {
+    return { ok: false, error: `Payment is not captured (status: ${payment.status || "unknown"})` };
   }
   return { ok: true, payment };
-}
-
-async function saveVerifiedOrderToSupabase(orderPayload) {
-  const { url, serviceKey } = getSupabaseServerConfig();
-  if (!serviceKey) {
-    return { saved: false, reason: "SUPABASE_SERVICE_ROLE_KEY not configured" };
-  }
-
-  const headers = {
-    "Content-Type": "application/json",
-    apikey: serviceKey,
-    Authorization: `Bearer ${serviceKey}`
-  };
-
-  // Prevent replay of an already-recorded Razorpay payment ID or order ID
-  const dupFilter = `or=(order_id.eq.${encodeURIComponent(orderPayload.order_id)},payment_method.eq.${encodeURIComponent(orderPayload.payment_method)})`;
-  const existingRes = await fetch(`${url}/rest/v1/orders?${dupFilter}&select=order_id&limit=1`, {
-    method: "GET",
-    headers
-  });
-  if (existingRes.ok) {
-    const existingRows = await existingRes.json().catch(() => []);
-    if (Array.isArray(existingRows) && existingRows.length > 0) {
-      return { saved: true, deduplicated: true };
-    }
-  }
-
-  const insertRes = await fetch(`${url}/rest/v1/orders`, {
-    method: "POST",
-    headers: {
-      ...headers,
-      Prefer: "return=minimal"
-    },
-    body: JSON.stringify(orderPayload)
-  });
-
-  if (!insertRes.ok) {
-    const errBody = await insertRes.json().catch(() => null);
-    throw new Error((errBody && errBody.message) || `Database save error (${insertRes.status})`);
-  }
-  return { saved: true, deduplicated: false };
 }
 
 exports.handler = async (event) => {
@@ -103,15 +86,16 @@ exports.handler = async (event) => {
     return jsonResponse(403, { error: "Forbidden origin" }, requestOrigin);
   }
 
-  const clientIp = getClientIp(event.headers);
+  const clientIp = getClientIp(event);
   if (!checkRateLimit(clientIp, "verify-payment", 30, 60 * 1000)) {
     return jsonResponse(429, { error: "Too many verification requests. Please wait a moment." }, requestOrigin);
   }
 
   const keyId = (process.env.RAZORPAY_KEY_ID || "").trim();
   const keySecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
-  if (!keyId || !keySecret) {
-    return jsonResponse(503, { error: "Razorpay server credentials are not configured" }, requestOrigin);
+  const { serviceKey } = getSupabaseServerConfig();
+  if (!keyId || !keySecret || !serviceKey) {
+    return jsonResponse(503, { error: "Server payment or database credentials are not configured" }, requestOrigin);
   }
 
   let body;
@@ -134,7 +118,8 @@ exports.handler = async (event) => {
     return jsonResponse(400, { verified: false, error: "Invalid Razorpay payment fields" }, requestOrigin);
   }
 
-  const tokenResult = verifyOrderToken(orderToken, keySecret);
+  const tokenSecret = getOrderTokenSecret(keySecret);
+  const tokenResult = verifyOrderToken(orderToken, tokenSecret);
   if (!tokenResult.valid) {
     return jsonResponse(400, { verified: false, error: tokenResult.error }, requestOrigin);
   }
@@ -158,7 +143,7 @@ exports.handler = async (event) => {
   }
 
   try {
-    const apiCheck = await verifyRazorpayPaymentStatus(
+    const apiCheck = await verifyCapturedPaymentWithRazorpay(
       razorpayPaymentId,
       razorpayOrderId,
       tokenData.amountPaise,
@@ -185,20 +170,24 @@ exports.handler = async (event) => {
       status: "Payment Verified (Razorpay) — Preparing for Dispatch (2–3 working days)"
     };
 
-    const dbSave = await saveVerifiedOrderToSupabase(orderPayload);
+    const dbSave = await saveOrderIdempotently(orderPayload, razorpayPaymentId);
+    const emailResult = !dbSave.deduplicated
+      ? await sendServerOrderEmail(orderPayload)
+      : { sent: true };
 
     return jsonResponse(
       200,
       {
         verified: true,
-        orderSavedInDb: Boolean(dbSave.saved),
+        orderSavedInDb: true,
+        emailSent: Boolean(emailResult.sent),
         razorpayOrderId,
         paymentId: razorpayPaymentId,
         order: orderPayload
       },
       requestOrigin
     );
-  } catch (err) {
+  } catch {
     return jsonResponse(500, { verified: false, error: "Unable to finalize verified order" }, requestOrigin);
   }
 };

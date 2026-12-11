@@ -1,77 +1,11 @@
 [build]
-  publish = "."
+  publish = "public"
+  command = "npm run build:css"
 
 [functions]
   directory = "netlify/functions"
 
-# Block direct HTTP download of backend/server/schema/config/test/hidden files
-[[redirects]]
-  from = "/server.js"
-  to = "/404.html"
-  status = 404
-  force = true
-
-[[redirects]]
-  from = "/supabase-schema.sql"
-  to = "/404.html"
-  status = 404
-  force = true
-
-[[redirects]]
-  from = "/package.json"
-  to = "/404.html"
-  status = 404
-  force = true
-
-[[redirects]]
-  from = "/package-lock.json"
-  to = "/404.html"
-  status = 404
-  force = true
-
-[[redirects]]
-  from = "/netlify.toml"
-  to = "/404.html"
-  status = 404
-  force = true
-
-[[redirects]]
-  from = "/vercel.json"
-  to = "/404.html"
-  status = 404
-  force = true
-
-[[redirects]]
-  from = "/.gitignore"
-  to = "/404.html"
-  status = 404
-  force = true
-
-[[redirects]]
-  from = "/.env"
-  to = "/404.html"
-  status = 404
-  force = true
-
-[[redirects]]
-  from = "/.env/*"
-  to = "/404.html"
-  status = 404
-  force = true
-
-[[redirects]]
-  from = "/netlify/*"
-  to = "/404.html"
-  status = 404
-  force = true
-
-[[redirects]]
-  from = "/tests/*"
-  to = "/404.html"
-  status = 404
-  force = true
-
-# Client-side SPA fallback
+# Client-side SPA fallback (all non-public backend/schema/test files live outside public/)
 [[redirects]]
   from = "/*"
   to = "/index.html"
@@ -86,4 +20,4 @@
     Permissions-Policy = "camera=(), microphone=(), geolocation=()"
     Strict-Transport-Security = "max-age=31536000; includeSubDomains; preload"
     Cross-Origin-Opener-Policy = "same-origin-allow-popups"
-    Content-Security-Policy = "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://checkout.razorpay.com https://api.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob: https://cdn.xpress.site https://*.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://inolzqwmaewoqmocyynt.supabase.co https://formsubmit.co https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self' https://api.razorpay.com https://checkout.razorpay.com; frame-ancestors 'none'; upgrade-insecure-requests"
+    Content-Security-Policy = "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.js https://checkout.razorpay.com https://api.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/swiper@11.2.10/; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob: https://cdn.xpress.site https://*.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://inolzqwmaewoqmocyynt.supabase.co https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self' https://api.razorpay.com https://checkout.razorpay.com; frame-ancestors 'none'; upgrade-insecure-requests"

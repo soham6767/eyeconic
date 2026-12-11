@@ -9,6 +9,7 @@ const {
   sanitizeCustomer,
   computeServerOrder,
   generateOrderId,
+  getOrderTokenSecret,
   signOrderToken
 } = require("./_security");
 
@@ -35,7 +36,7 @@ exports.handler = async (event) => {
     return jsonResponse(403, { error: "Forbidden origin" }, requestOrigin);
   }
 
-  const clientIp = getClientIp(event.headers);
+  const clientIp = getClientIp(event);
   if (!checkRateLimit(clientIp, "create-order", 25, 60 * 1000)) {
     return jsonResponse(429, { error: "Too many checkout requests. Please wait a minute and try again." }, requestOrigin);
   }
@@ -83,10 +84,16 @@ exports.handler = async (event) => {
         amount: pricing.amountPaise,
         currency: "INR",
         receipt: orderId,
+        payment_capture: 1,
         notes: {
           eyeconic_order_id: orderId,
           customer_name: customer.name.slice(0, 80),
-          customer_email: customer.email.slice(0, 100)
+          customer_email: customer.email.slice(0, 100),
+          customer_phone: customer.phone.slice(0, 20),
+          shipping_address: customer.address.slice(0, 220),
+          subtotal: String(pricing.subtotal),
+          discount_percent: String(pricing.discountPercent),
+          coupon_code: pricing.couponCode || ""
         }
       })
     });
@@ -97,6 +104,7 @@ exports.handler = async (event) => {
       return jsonResponse(rzpRes.status >= 400 && rzpRes.status < 500 ? rzpRes.status : 502, { error: msg }, requestOrigin);
     }
 
+    const tokenSecret = getOrderTokenSecret(keySecret);
     const orderToken = signOrderToken(
       {
         orderId,
@@ -107,7 +115,7 @@ exports.handler = async (event) => {
         items,
         pricing
       },
-      keySecret
+      tokenSecret
     );
 
     return jsonResponse(
@@ -123,7 +131,7 @@ exports.handler = async (event) => {
       },
       requestOrigin
     );
-  } catch (err) {
+  } catch {
     return jsonResponse(500, { error: "Unable to create payment order right now" }, requestOrigin);
   }
 };

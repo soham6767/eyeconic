@@ -5,8 +5,8 @@ const EYECONIC_DATA = (() => {
     {
       slug: "under-99",
       name: "Under 99/-",
-      subtitle: "",
-      image: CDN_BASE + "6a44cfdba52a69a6539a2569"
+      subtitle: "Everyday steals starting at ₹45",
+      image: CDN_BASE + "6b0e746718f832d44fc92575"
     },
     {
       slug: "bracelets",
@@ -138,6 +138,40 @@ const EYECONIC_DATA = (() => {
     }
   ];
 
+  const navItems = [
+    { key: "home", label: "Home", href: "/" },
+    { key: "bestsellers", label: "Best Selling", href: "/products?category=bestsellers" },
+    { key: "rings", label: "Rings", href: "/products?category=rings" },
+    { key: "necklaces", label: "Necklaces", href: "/products?category=necklaces" },
+    { key: "bracelets", label: "Bracelets", href: "/products?category=bracelets" },
+    { key: "earrings", label: "Earrings", href: "/products?category=earrings" },
+    { key: "jewellery-box", label: "Jewellery Box", href: "/products?category=jewellery-box" },
+    { key: "mens-accessories", label: "Men's Collection", href: "/products?category=mens-accessories" }
+  ];
+
+  const bundleVibes = [
+    {
+      id: "minimal",
+      label: "Everyday Minimal",
+      slugs: ["star-promise-necklace", "red-stone-promise-ring", "lily-charm-bracelet"]
+    },
+    {
+      id: "mens",
+      label: "Men's Edit",
+      slugs: ["star-double-layer-stainless-steel-bracelet", "new-y2k-adjustable-ring-e", "silver-dolphin-pendant"]
+    },
+    {
+      id: "under99",
+      label: "Under ₹99 Steals",
+      slugs: ["rhinestone-bracelet-pink-stone", "y2k-bow-earring", "angel-heart-y2k-pendant"]
+    },
+    {
+      id: "party",
+      label: "Party Sparkle",
+      slugs: ["honeybee-promise-necklace", "pink-teardrop-dainty-hanging-hoop", "rhinestone-bracelet-white-stone"]
+    }
+  ];
+
   // Raw product entries grouped by category so products belonging to multiple categories inherit all of them
   const rawByCategory = {
     "under-99": [
@@ -169,11 +203,11 @@ const EYECONIC_DATA = (() => {
     ],
     "rings": [
       { id: "6b0e747692fcab1a4e0e9721", img: "6b0e746718f832d44fc92575", inStock: true, isNew: true, isOnSale: false, name: "Red stone promise ring", orig: null, price: 99, qty: 4, slug: "red-stone-promise-ring", disc: 0 },
-      { id: "6b0a60048ac1386c4c358e39", img: "6b0a5e9e8ac1386c4c358e2d", inStock: true, isNew: false, isOnSale: false, name: "Pink tulip ring (adjustable )", orig: null, price: 249, qty: 10, slug: "pink-tulip-ring-adjustable", disc: 0 },
-      { id: "6b0a5ff78ac1386c4c358e38", img: "6b0a5ea88ac1386c4c358e2e", inStock: true, isNew: false, isOnSale: false, name: "Red tulip ring (adjustable )", orig: null, price: 249, qty: 10, slug: "red-tulip-ring-adjustable", disc: 0 },
+      { id: "6b0a60048ac1386c4c358e39", img: "6b0a5e9e8ac1386c4c358e2d", inStock: true, isNew: false, isOnSale: false, name: "Pink tulip ring (adjustable)", orig: null, price: 249, qty: 10, slug: "pink-tulip-ring-adjustable", disc: 0 },
+      { id: "6b0a5ff78ac1386c4c358e38", img: "6b0a5ea88ac1386c4c358e2e", inStock: true, isNew: false, isOnSale: false, name: "Red tulip ring (adjustable)", orig: null, price: 249, qty: 10, slug: "red-tulip-ring-adjustable", disc: 0 },
       { id: "6afd1ef6820b53ce330edfb9", img: "6afd1ec959305ae8898ed920", inStock: true, isNew: false, isOnSale: false, name: "Single stone promise ring", orig: null, price: 99, qty: 10, slug: "single-stone-promise-ring", disc: 0 },
-      { id: "6acf010c1f52893657d48db0", img: "6acf00d57a9c239f69316a49", inStock: true, isNew: false, isOnSale: false, name: "Oval stone ring only  ( no stone ring )", orig: null, price: 99, qty: 10, slug: "oval-stone-ring-and-stone-ring-combo", disc: 0 },
-      { id: "6acf004ed97d78843adf71d9", img: "6acf003996db127ff08aaa48", inStock: true, isNew: false, isOnSale: false, name: "Bow ring only ( no stone ring )(d) size 7", orig: null, price: 99, qty: 10, slug: "bow-ring-and-stone-ring-combo-d-size-7", disc: 0 },
+      { id: "6acf010c1f52893657d48db0", img: "6acf00d57a9c239f69316a49", inStock: true, isNew: false, isOnSale: false, name: "Oval stone promise ring", orig: null, price: 99, qty: 10, slug: "oval-stone-ring-and-stone-ring-combo", disc: 0 },
+      { id: "6acf004ed97d78843adf71d9", img: "6acf003996db127ff08aaa48", inStock: true, isNew: false, isOnSale: false, name: "Bow statement ring (Size 7)", orig: null, price: 99, qty: 10, slug: "bow-ring-and-stone-ring-combo-d-size-7", disc: 0 },
       { id: "6acf0016a6173410e477bf8c", img: "6acf0001d252984a0b66699f", inStock: true, isNew: false, isOnSale: false, name: "Medium heart ring and stone ring combo size 7", orig: null, price: 199, qty: 10, slug: "medium-heart-ring-and-stone-ring-combo-size-7", disc: 0 },
       { id: "6aceff9e1f52893657d48dad", img: "6aceff87d252984a0b66699e", inStock: true, isNew: false, isOnSale: false, name: "Bunny ring and stone ring combo size 7", orig: null, price: 199, qty: 10, slug: "bunny-ring-and-stone-ring-combo-size-7", disc: 0 },
       { id: "6aceff30d252984a0b66699b", img: "6aceff1dd252984a0b66699a", inStock: true, isNew: false, isOnSale: false, name: "Bow ring and stone ring combo (c) size 7", orig: null, price: 199, qty: 10, slug: "bow-ring-and-stone-ring-combo-c-size-7", disc: 0 }
@@ -182,11 +216,11 @@ const EYECONIC_DATA = (() => {
       { id: "6b0a5fa73793751ced070d60", img: "6b0a5ec13793751ced070d5e", inStock: true, isNew: false, isOnSale: false, name: "Pink teardrop dainty hanging hoop", orig: null, price: 299, qty: 1, slug: "pink-teardrop-dainty-hanging-hoop", disc: 0 },
       { id: "6b0a5f8b8ac1386c4c358e33", img: "6b0a5ec3ceb2e44458dff5e8", inStock: true, isNew: false, isOnSale: false, name: "White clover dainty hanging hoop", orig: null, price: 299, qty: 1, slug: "white-clover-dainty-hanging-hoop", disc: 0 },
       { id: "6af45e43e4d2b2aab44a4a0f", img: "6af45e487126c87394c223b6", inStock: true, isNew: false, isOnSale: false, name: "Y2k bow earring", orig: null, price: 89, qty: 8, slug: "y2k-bow-earring", disc: 0 },
-      { id: "6acc71930be99f943cc68234", img: "6acc7184f5982a6569565557", inStock: true, isNew: false, isOnSale: false, name: "Piercing (h)", orig: null, price: 299, qty: 10, slug: "piercing-h", disc: 0 },
-      { id: "6acc705ead4397bf4bea2f35", img: "6acc704ef5982a6569565556", inStock: true, isNew: false, isOnSale: false, name: "Piercing (g)", orig: null, price: 299, qty: 10, slug: "piercing-g", disc: 0 },
-      { id: "6acc6f83fce7eea794f20f9d", img: "6acc6f680be99f943cc6822e", inStock: true, isNew: false, isOnSale: false, name: "Piercing (f)", orig: null, price: 299, qty: 10, slug: "piercing-f", disc: 0 },
-      { id: "6acc6f160be99f943cc6822c", img: "6acc6f050be99f943cc6822a", inStock: true, isNew: false, isOnSale: false, name: "Piercing (e)", orig: null, price: 299, qty: 10, slug: "piercing-e", disc: 0 },
-      { id: "6acc6eecf5982a6569565552", img: "6acc6ed0be8faa0dcfc826ba", inStock: true, isNew: false, isOnSale: false, name: "Piercing (d)", orig: null, price: 299, qty: 1, slug: "piercing-d", disc: 0 }
+      { id: "6acc71930be99f943cc68234", img: "6acc7184f5982a6569565557", inStock: true, isNew: false, isOnSale: false, name: "Classic Pearl Stud Piercing", orig: null, price: 299, qty: 10, slug: "piercing-h", disc: 0 },
+      { id: "6acc705ead4397bf4bea2f35", img: "6acc704ef5982a6569565556", inStock: true, isNew: false, isOnSale: false, name: "Twisted Cuff Stud Piercing", orig: null, price: 299, qty: 10, slug: "piercing-g", disc: 0 },
+      { id: "6acc6f83fce7eea794f20f9d", img: "6acc6f680be99f943cc6822e", inStock: true, isNew: false, isOnSale: false, name: "Crystal Drop Helix Piercing", orig: null, price: 299, qty: 10, slug: "piercing-f", disc: 0 },
+      { id: "6acc6f160be99f943cc6822c", img: "6acc6f050be99f943cc6822a", inStock: true, isNew: false, isOnSale: false, name: "Dainty Gold Hoop Piercing", orig: null, price: 299, qty: 10, slug: "piercing-e", disc: 0 },
+      { id: "6acc6eecf5982a6569565552", img: "6acc6ed0be8faa0dcfc826ba", inStock: true, isNew: false, isOnSale: false, name: "Minimal Silver Stud Piercing", orig: null, price: 299, qty: 1, slug: "piercing-d", disc: 0 }
     ],
     "bracelets-1": [
       { id: "6b090889f190994eb0c28bed", img: "6b09085702316d7ea7c51781", inStock: true, isNew: true, isOnSale: false, name: "Lily charm bracelet", orig: null, price: 89, qty: 18, slug: "lily-charm-bracelet", disc: 0 },
@@ -359,10 +393,34 @@ const EYECONIC_DATA = (() => {
 
   const products = Array.from(productMap.values());
 
-  // Tag every Men's Collection product with its specific subcategory (Bracelets, Rings, Earrings, Neck Pieces)
+  // Enrich product details & fix category precedence
   products.forEach((p) => {
-    if (!p.categories.includes("mens-accessories")) return;
     const lower = p.name.toLowerCase();
+    p.material = lower.includes("stainless")
+      ? "316L Anti-Tarnish Stainless Steel"
+      : p.primaryCategory === "jewellery-box" || p.primaryCategory === "gift-box"
+        ? "Structured Faux-Leather & Velvet Lining"
+        : p.primaryCategory === "hair-accessories"
+          ? "Durable Acrylic / Soft Satin Blend"
+          : "Skin-Friendly Alloy & Anti-Tarnish Finish";
+
+    const sizeMatch = p.name.match(/size\s*:?\s*(\d+)/i);
+    if (sizeMatch) {
+      p.sizing = `Standard Size ${sizeMatch[1]}`;
+    } else if (lower.includes("non adjustable") || lower.includes("non-adjustable")) {
+      p.sizing = "Fixed Non-Adjustable Fit";
+    } else if (lower.includes("adjustable") || p.primaryCategory === "rings" || p.primaryCategory === "bracelets" || p.primaryCategory === "bracelets-1") {
+      p.sizing = "Adjustable Free Size (Comfort Fit)";
+    } else if (p.primaryCategory === "necklaces") {
+      p.sizing = "Standard Everyday Chain Length (~45 cm)";
+    } else {
+      p.sizing = "Standard Everyday Fit";
+    }
+
+    p.description = `${p.name} crafted for effortless daily wear and gifting. Lightweight, photogenic finish designed to pair seamlessly with casual or festive outfits.`;
+    p.careNote = "Keep dry after wear, avoid direct spray of perfumes/sanitizers, and store in an airtight zip pouch or Eyeconic ring organiser box.";
+
+    if (!p.categories.includes("mens-accessories")) return;
     let subSlug = "mens-neck-pieces";
     if (lower.includes("earring")) {
       subSlug = "mens-earrings";
@@ -382,47 +440,45 @@ const EYECONIC_DATA = (() => {
       title: "Privacy Policy | Eyeconic",
       heading: "Privacy Policy",
       paragraphs: [
-        "Please make sure your name, address, phone number and order details are correct before placing your order.",
-        "Orders cannot be cancelled, returned, or refunded once placed, except for eligible damaged products.",
-        "An opening/unboxing video is mandatory for any damage-related claim.",
-        "Orders are dispatched within 2–3 working days. Delivery times may vary as we use India Post.",
-        "Delivery delays caused by the courier/postal service are beyond our control.",
-        "By placing an order, you agree to our Terms & Conditions, Shipping Policy, and Refund & Return Policy."
+        "Eyeconic respects your privacy and collects only the information necessary to fulfill and deliver your jewellery orders accurately.",
+        "When you place an order, we collect your Full Name, Email Address, Mobile Number, and Shipping Address (Street, City, State, and 6-digit PIN Code) strictly for dispatch via India Post and order status updates.",
+        "Online payments are processed directly through Razorpay's encrypted payment gateway. Eyeconic never stores your UPI PIN, card numbers, CVV, or banking passwords on our servers.",
+        "Your cart items and saved wishlist preferences are stored locally in your browser's localStorage for convenience. Order records are securely stored in Supabase with restricted access controls.",
+        "We never sell or rent customer details to third parties. For privacy requests, data corrections, or deletion inquiries, please reach out via our Contact & Support page (/contact)."
       ]
     },
     "terms-and-conditions": {
-      title: "Terms | Eyeconic",
+      title: "Terms & Conditions | Eyeconic",
       heading: "Terms & Conditions",
       paragraphs: [
-        "Please make sure your name, address, phone number and order details are correct before placing your order.",
-        "Orders cannot be cancelled, returned, or refunded once placed, except for eligible damaged products.",
-        "An opening/unboxing video is mandatory for any damage-related claim.",
-        "Orders are dispatched within 2–3 working days. Delivery times may vary as we use India Post.",
-        "Delivery delays caused by the courier/postal service are beyond our control.",
-        "By placing an order, you agree to our Terms & Conditions, Shipping Policy, and Refund & Return Policy."
+        "By browsing or purchasing from Eyeconic, you agree to these Terms & Conditions. All product prices are listed in Indian Rupees (INR) inclusive of applicable taxes.",
+        "Orders are confirmed only after successful online payment verification via Razorpay. In the rare event of a stock discrepancy after payment, our support team will contact you promptly for an alternative or full refund.",
+        "Please double-check your mobile number, street address, and 6-digit Indian PIN code before paying, as India Post parcels are dispatched exactly to the submitted details.",
+        "All Eyeconic product photography, branding, descriptions, and bundle designs remain the property of Eyeconic and may not be reproduced commercially without permission.",
+        "Eyeconic is not liable for indirect postal delays outside reasonable dispatch timelines. Disputes are governed by the laws of India."
       ]
     },
     "refund-policy": {
-      title: "Return & Refund Policy | Eyeconic",
-      heading: "Refund , cancel & Return Policy",
+      title: "Refund, Return & Cancellation Policy | Eyeconic",
+      heading: "Refund, Return & Cancellation Policy",
       paragraphs: [
-        "All orders are non-refundable and non-returnable, unless the product arrives damaged.",
-        "For any damage-related claim, an unboxing/opening video is mandatory. The video must be recorded continuously from the moment the package is opened.",
-        "No opening video = No replacement.",
-        "Please contact us within 24 hours of delivery with the video and clear proof of damage."
+        "All orders are non-refundable and non-returnable unless an item arrives physically damaged or incorrect.",
+        "An uncut, continuous 360-degree parcel opening/unboxing video showing the shipping label clearly is mandatory for any damage or missing-item claim.",
+        "No opening video = No replacement or refund.",
+        "Please submit your claim within 24 hours of India Post delivery via our Contact & Support page (/contact) along with your Order ID and unboxing proof."
       ],
       sections: [
         {
           subheading: "Returned / Unreceived Parcels",
           paragraphs: [
-            "If a parcel is returned to us because the customer was unavailable, did not respond to delivery calls/messages, refused to accept the parcel, or failed to receive it for any reason, no refund will be provided.",
-            "The order can only be reshipped, and the customer will be required to pay the additional shipping charges for the reshipment."
+            "If a parcel is returned to us because the recipient was unavailable, did not respond to delivery calls, provided an incorrect PIN/address, or refused acceptance, no refund will be issued.",
+            "Such orders can be reshipped once the customer covers the additional India Post reshipment fee."
           ]
         },
         {
-          subheading: "No cancellation",
+          subheading: "Order Cancellation",
           paragraphs: [
-            "Once an order is placed, it cannot be cancelled. Please make sure to review your order details carefully before completing your purchase. By placing an order, you agree to our no-cancellation policy."
+            "Because orders enter dispatch preparation quickly, orders cannot be cancelled once payment is confirmed. Please review cart items, ring sizes, and your PIN code carefully before completing payment."
           ]
         }
       ]
@@ -431,15 +487,61 @@ const EYECONIC_DATA = (() => {
       title: "Shipping Policy | Eyeconic",
       heading: "Shipping Policy",
       paragraphs: [
-        "Orders are usually dispatched within 2–3 working days.",
-        "Once shipped, delivery usually takes 5–6 working days.",
-        "We ship through India Post, so delivery times may vary depending on the location and postal service. Delays may occur due to circumstances beyond our control."
+        "We offer FREE standard pan-India shipping on all orders — zero hidden delivery charges at checkout.",
+        "Orders are quality-checked, packed safely, and dispatched within 2–3 working days from payment confirmation.",
+        "We ship nationwide through India Post. Typical delivery takes 5–6 working days after dispatch depending on your PIN code and postal serviceability.",
+        "Currently we accept Prepaid Online Payments only (UPI, GPay, PhonePe, Paytm, Cards, and NetBanking via Razorpay). Cash on Delivery (COD) is not available at this time.",
+        "You can check your live dispatch and tracking status anytime using the Track Order button in the top header with your Order ID."
+      ]
+    },
+    about: {
+      title: "About Eyeconic | Everyday Anti-Tarnish Jewellery",
+      heading: "About Eyeconic",
+      paragraphs: [
+        "Eyeconic was built with one goal: making minimal, statement, and Y2K-inspired everyday jewellery accessible across India starting at just ₹45.",
+        "From adjustable promise rings and tulip bracelets to men's stainless steel chains and curated 3-piece gifting bundles, every piece is handpicked and quality-checked before dispatch.",
+        "We ship pan-India via India Post with secure server-verified Razorpay checkout and responsive post-order support via our Contact page (/contact)."
+      ]
+    },
+    faq: {
+      title: "FAQs | Eyeconic Support",
+      heading: "Frequently Asked Questions",
+      paragraphs: [
+        "Find quick answers below. Still need help? Reach our support team anytime on the Contact & Support page (/contact)."
+      ],
+      sections: [
+        {
+          subheading: "How long does delivery take & what are shipping charges?",
+          paragraphs: [
+            "Shipping is 100% FREE across India. Orders are dispatched within 2–3 working days and typically arrive in 5–6 working days via India Post."
+          ]
+        },
+        {
+          subheading: "Are rings adjustable?",
+          paragraphs: [
+            "Most promise and tulip rings feature an adjustable free-size band unless a specific size (such as Size 7, 17, 19, or 20) or non-adjustable note is mentioned on the product page."
+          ]
+        },
+        {
+          subheading: "How do direct checkout discounts & bundle offers work?",
+          paragraphs: [
+            "Orders above ₹499 automatically receive 10% OFF (EYE10), and orders above ₹799 automatically receive 15% OFF (EYE15). Curated 3-piece bundles also unlock a 10% bundle discount automatically in your cart!"
+          ]
+        },
+        {
+          subheading: "Is Cash on Delivery (COD) available?",
+          paragraphs: [
+            "No, we currently support secure prepaid online payments via Razorpay (UPI, Cards, NetBanking, and Wallets)."
+          ]
+        }
       ]
     }
   };
 
   return {
     brandName: "Eyeconic",
+    navItems,
+    bundleVibes,
     categories,
     mensCollectionCategory,
     mensSubcategories,

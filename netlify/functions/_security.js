@@ -1,9 +1,9 @@
 const crypto = require("crypto");
-const EYECONIC_DATA = require("../../data.js");
+const EYECONIC_DATA = require("../../public/data.js");
 
-const MAX_BODY_BYTES = 16 * 1024; // 16 KB max JSON payload per API request
+const MAX_BODY_BYTES = 16 * 1024;
 const MAX_LINE_ITEMS = 50;
-const MAX_ORDER_TOKEN_AGE_MS = 30 * 60 * 1000; // 30 minutes
+const MAX_ORDER_TOKEN_AGE_MS = 30 * 60 * 1000;
 const DEFAULT_SUPABASE_URL = "https://inolzqwmaewoqmocyynt.supabase.co";
 
 const STORE_COUPONS = [
@@ -15,18 +15,26 @@ const PRODUCTS_BY_SLUG = new Map(
   (EYECONIC_DATA.products || []).map((p) => [p.slug, p])
 );
 
+const BUNDLE_VIBES = Array.isArray(EYECONIC_DATA.bundleVibes) ? EYECONIC_DATA.bundleVibes : [];
 const RATE_BUCKETS = new Map();
 
+function isDevMode() {
+  return process.env.EYECONIC_DEV === "true" || process.env.CONTEXT === "dev";
+}
+
 function buildAllowedOrigins() {
-  const origins = new Set([
-    "https://eyeconicc.netlify.app",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000"
-  ]);
+  const origins = new Set(["https://eyeconicc.netlify.app"]);
+  if (isDevMode()) {
+    origins.add("http://localhost:3000");
+    origins.add("http://127.0.0.1:3000");
+  }
   [process.env.URL, process.env.DEPLOY_PRIME_URL, process.env.SITE_URL].forEach((val) => {
     if (!val) return;
     try {
-      origins.add(new URL(val).origin);
+      const parsed = new URL(val);
+      if (parsed.protocol === "https:" || isDevMode()) {
+        origins.add(parsed.origin);
+      }
     } catch {}
   });
   return origins;
@@ -35,7 +43,6 @@ function buildAllowedOrigins() {
 function isOriginAllowed(origin) {
   if (!origin) return false;
   if (buildAllowedOrigins().has(origin)) return true;
-  // Allow Netlify deploy previews strictly for the eyeconicc project
   return /^https:\/\/[a-z0-9-]+--eyeconicc\.netlify\.app$/i.test(origin);
 }
 
@@ -82,31 +89,37 @@ function verifyRequestOrigin(event) {
   const originHeader = (headers.origin || headers.Origin || "").trim();
   const refererHeader = (headers.referer || headers.Referer || "").trim();
 
-  if (originHeader && !isOriginAllowed(originHeader)) {
-    return { ok: false, origin: originHeader };
+  if (originHeader) {
+    return { ok: isOriginAllowed(originHeader), origin: originHeader };
   }
-  if (!originHeader && refererHeader) {
+
+  if (refererHeader) {
     let refOrigin = "";
     try {
       refOrigin = new URL(refererHeader).origin;
     } catch {
       return { ok: false, origin: "" };
     }
-    if (!isOriginAllowed(refOrigin)) {
-      return { ok: false, origin: refOrigin };
-    }
-    return { ok: true, origin: refOrigin };
+    return { ok: isOriginAllowed(refOrigin), origin: refOrigin };
   }
-  return { ok: true, origin: originHeader };
+
+  // Require Origin/Referer on production POSTs; allow originless requests only in local dev/unit tools
+  if (!isDevMode() && event.httpMethod === "POST") {
+    return { ok: false, origin: "" };
+  }
+  return { ok: true, origin: "" };
 }
 
-function getClientIp(headers = {}) {
-  const raw =
-    headers["x-nf-client-connection-ip"] ||
-    headers["x-forwarded-for"] ||
-    headers["client-ip"] ||
-    "unknown";
-  return String(raw).split(",")[0].trim().slice(0, 64) || "unknown";
+function getClientIp(event) {
+  const headers = (event && event.headers) || {};
+  const nfIp = headers["x-nf-client-connection-ip"];
+  if (nfIp) {
+    return String(nfIp).split(",")[0].trim().slice(0, 64);
+  }
+  if (isDevMode() && event && event.remoteIp) {
+    return String(event.remoteIp).slice(0, 64);
+  }
+  return "unknown";
 }
 
 function checkRateLimit(clientIp, bucket, limit = 25, windowMs = 60 * 1000) {
@@ -119,7 +132,6 @@ function checkRateLimit(clientIp, bucket, limit = 25, windowMs = 60 * 1000) {
   }
   timestamps.push(now);
   RATE_BUCKETS.set(key, timestamps);
-  // Prevent unbounded growth on long-lived containers
   if (RATE_BUCKETS.size > 2000) {
     for (const [k, list] of RATE_BUCKETS.entries()) {
       if (!list.length || now - list[list.length - 1] >= windowMs) {
@@ -155,14 +167,25 @@ function stripControlChars(str) {
   return String(str || "").replace(/[\u0000-\u001F\u007F]/g, " ").trim();
 }
 
+function normalizeIndianPhone(rawPhone) {
+  const digits = String(rawPhone || "").replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) {
+    return digits.slice(2);
+  }
+  if (digits.length === 11 && digits.startsWith("0")) {
+    return digits.slice(1);
+  }
+  return digits;
+}
+
 function sanitizeCustomer(rawCustomer) {
   if (!rawCustomer || typeof rawCustomer !== "object" || Array.isArray(rawCustomer)) {
     return { error: "Customer details are required" };
   }
   const name = stripControlChars(rawCustomer.name).replace(/\s+/g, " ");
   const email = stripControlChars(rawCustomer.email).toLowerCase();
-  const phone = stripControlChars(rawCustomer.phone).replace(/\s+/g, " ");
-  const address = stripControlChars(rawCustomer.address).replace(/\s+/g, " ");
+  const phoneRaw = stripControlChars(rawCustomer.phone).replace(/\s+/g, " ");
+  const normalizedPhone = normalizeIndianPhone(phoneRaw);
 
   if (name.length < 2 || name.length > 100) {
     return { error: "Please enter a valid full name (2–100 characters)" };
@@ -170,17 +193,46 @@ function sanitizeCustomer(rawCustomer) {
   if (!/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,24}$/.test(email) || email.length > 150) {
     return { error: "Please enter a valid email address" };
   }
-  const phoneDigits = phone.replace(/\D/g, "");
-  if (phoneDigits.length < 6 || phoneDigits.length > 15 || phone.length > 25) {
-    return { error: "Please enter a valid phone number" };
+  if (normalizedPhone.length < 10 || normalizedPhone.length > 15 || phoneRaw.length > 25) {
+    return { error: "Please enter a valid 10-digit mobile number" };
   }
-  if (address.length < 5 || address.length > 500) {
-    return { error: "Please enter a complete shipping address (5–500 characters)" };
+
+  let shippingAddress = "";
+  if (rawCustomer.street !== undefined || rawCustomer.pincode !== undefined) {
+    const street = stripControlChars(rawCustomer.street).replace(/\s+/g, " ");
+    const city = stripControlChars(rawCustomer.city).replace(/\s+/g, " ");
+    const state = stripControlChars(rawCustomer.state).replace(/\s+/g, " ");
+    const pincode = stripControlChars(rawCustomer.pincode).replace(/\s+/g, "");
+
+    if (street.length < 5 || street.length > 250) {
+      return { error: "Please enter your house/street address (5–250 characters)" };
+    }
+    if (city.length < 2 || city.length > 80) {
+      return { error: "Please enter a valid city" };
+    }
+    if (state.length < 2 || state.length > 80) {
+      return { error: "Please enter a valid state" };
+    }
+    if (!/^[1-9][0-9]{5}$/.test(pincode)) {
+      return { error: "Please enter a valid 6-digit Indian PIN code" };
+    }
+    shippingAddress = `${street}, ${city}, ${state} - ${pincode}`;
+  } else {
+    shippingAddress = stripControlChars(rawCustomer.address).replace(/\s+/g, " ");
+    if (shippingAddress.length < 5 || shippingAddress.length > 500) {
+      return { error: "Please enter a complete shipping address (5–500 characters)" };
+    }
   }
 
   return {
-    customer: { name, email, phone, address }
+    customer: { name, email, phone: normalizedPhone, address: shippingAddress }
   };
+}
+
+function hasCompleteBundle(slugCounts) {
+  return BUNDLE_VIBES.some(
+    (b) => Array.isArray(b.slugs) && b.slugs.length === 3 && b.slugs.every((slug) => (slugCounts.get(slug) || 0) >= 1)
+  );
 }
 
 function computeServerOrder(rawItems, rawCouponCode) {
@@ -237,12 +289,17 @@ function computeServerOrder(rawItems, rawCouponCode) {
 
   let autoDiscountPercent = 0;
   let activeCode = "";
+  const bundleMatched = hasCompleteBundle(aggregated);
+
   if (subtotal > 799) {
     autoDiscountPercent = 15;
     activeCode = "EYE15";
   } else if (subtotal > 499) {
     autoDiscountPercent = 10;
     activeCode = "EYE10";
+  } else if (bundleMatched) {
+    autoDiscountPercent = 10;
+    activeCode = "BUNDLE10";
   }
 
   const manualCode = typeof rawCouponCode === "string" ? rawCouponCode.trim().toUpperCase() : "";
@@ -265,7 +322,8 @@ function computeServerOrder(rawItems, rawCouponCode) {
       discountAmount,
       finalTotal,
       amountPaise,
-      couponCode: effectiveCode || null
+      couponCode: effectiveCode || null,
+      bundleMatched
     }
   };
 }
@@ -287,18 +345,27 @@ function fromBase64Url(str) {
   return Buffer.from(padded, "base64").toString("utf8");
 }
 
-function signOrderToken(payload, secret) {
+function getOrderTokenSecret(razorpaySecretFallback) {
+  const dedicated = (process.env.ORDER_TOKEN_SECRET || "").trim();
+  if (dedicated) return dedicated;
+  return crypto
+    .createHmac("sha256", String(razorpaySecretFallback || ""))
+    .update("eyeconic_order_token_subkey_v1")
+    .digest("hex");
+}
+
+function signOrderToken(payload, tokenSecret) {
   const envelope = {
     ...payload,
     iat: Date.now(),
     exp: Date.now() + MAX_ORDER_TOKEN_AGE_MS
   };
   const encoded = toBase64Url(JSON.stringify(envelope));
-  const sig = crypto.createHmac("sha256", secret).update(`eyeconic_order:${encoded}`).digest("hex");
+  const sig = crypto.createHmac("sha256", tokenSecret).update(`eyeconic_order:${encoded}`).digest("hex");
   return `${encoded}.${sig}`;
 }
 
-function verifyOrderToken(token, secret) {
+function verifyOrderToken(token, tokenSecret) {
   if (typeof token !== "string" || !token.includes(".")) {
     return { valid: false, error: "Missing order verification token" };
   }
@@ -310,7 +377,7 @@ function verifyOrderToken(token, secret) {
   if (!encoded || !/^[a-f0-9]{64}$/i.test(providedSig)) {
     return { valid: false, error: "Malformed order token signature" };
   }
-  const expectedSig = crypto.createHmac("sha256", secret).update(`eyeconic_order:${encoded}`).digest("hex");
+  const expectedSig = crypto.createHmac("sha256", tokenSecret).update(`eyeconic_order:${encoded}`).digest("hex");
   const actualBuf = Buffer.from(providedSig.toLowerCase(), "utf8");
   const expectedBuf = Buffer.from(expectedSig, "utf8");
   if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
@@ -332,20 +399,137 @@ function verifyOrderToken(token, secret) {
 function getSupabaseServerConfig() {
   const url = (process.env.SUPABASE_URL || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, "");
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-  return { url, serviceKey };
+  const anonKey = (process.env.SUPABASE_ANON_KEY || "").trim();
+  return { url, serviceKey, anonKey };
+}
+
+async function saveOrderIdempotently(orderPayload, razorpayPaymentId) {
+  const { url, serviceKey } = getSupabaseServerConfig();
+  if (!serviceKey) {
+    throw new Error("SUPABASE_SERVICE_ROLE_KEY is not configured");
+  }
+
+  const headers = {
+    "Content-Type": "application/json",
+    apikey: serviceKey,
+    Authorization: `Bearer ${serviceKey}`
+  };
+
+  // Check existing payment or order_id first to prevent duplicates gracefully
+  const paymentMethodLabel = orderPayload.payment_method;
+  const dupFilter = `or=(order_id.eq.${encodeURIComponent(orderPayload.order_id)},payment_method.eq.${encodeURIComponent(paymentMethodLabel)})`;
+  const existingRes = await fetch(`${url}/rest/v1/orders?${dupFilter}&select=order_id&limit=1`, {
+    method: "GET",
+    headers
+  });
+  if (existingRes.ok) {
+    const existingRows = await existingRes.json().catch(() => []);
+    if (Array.isArray(existingRows) && existingRows.length > 0) {
+      return { saved: true, deduplicated: true };
+    }
+  }
+
+  const payloadWithPaymentId = razorpayPaymentId
+    ? { ...orderPayload, razorpay_payment_id: razorpayPaymentId }
+    : orderPayload;
+
+  let insertRes = await fetch(`${url}/rest/v1/orders`, {
+    method: "POST",
+    headers: { ...headers, Prefer: "return=minimal" },
+    body: JSON.stringify(payloadWithPaymentId)
+  });
+
+  if (insertRes.status === 409) {
+    return { saved: true, deduplicated: true };
+  }
+
+  if (!insertRes.ok) {
+    const errBody = await insertRes.json().catch(() => null);
+    // Fallback if database hasn't added optional razorpay_payment_id column yet
+    if (errBody && errBody.code === "PGRST204" && razorpayPaymentId) {
+      insertRes = await fetch(`${url}/rest/v1/orders`, {
+        method: "POST",
+        headers: { ...headers, Prefer: "return=minimal" },
+        body: JSON.stringify(orderPayload)
+      });
+      if (insertRes.ok || insertRes.status === 409) {
+        return { saved: true, deduplicated: insertRes.status === 409 };
+      }
+    }
+    throw new Error((errBody && errBody.message) || `Database save error (${insertRes.status})`);
+  }
+
+  return { saved: true, deduplicated: false };
+}
+
+async function sendServerOrderEmail(order) {
+  const apiKey = (process.env.RESEND_API_KEY || "").trim();
+  const toEmail = (process.env.ORDER_NOTIFICATION_EMAIL || "").trim();
+  const fromEmail = (process.env.RESEND_FROM_EMAIL || "Eyeconic Orders <onboarding@resend.dev>").trim();
+  if (!apiKey || !toEmail) {
+    return { sent: false, reason: "Email provider not configured" };
+  }
+
+  try {
+    const itemLines = (order.items || [])
+      .map((it) => `- ${it.qty}x ${it.name} (Rs.${Number(it.lineTotal || it.price * it.qty).toFixed(2)})`)
+      .join("\n");
+
+    const textBody = [
+      `New Verified Eyeconic Order: ${order.order_id}`,
+      ``,
+      `Customer: ${order.customer_name}`,
+      `Email: ${order.email}`,
+      `Phone: ${order.phone}`,
+      `Address: ${order.shipping_address}`,
+      ``,
+      `Items:`,
+      itemLines,
+      ``,
+      `Subtotal: Rs.${Number(order.subtotal).toFixed(2)}`,
+      `Discount: ${order.discount_percent}% (${order.coupon_code || "NONE"}) - Rs.${Number(order.discount_amount || 0).toFixed(2)}`,
+      `Total Paid: Rs.${Number(order.total).toFixed(2)}`,
+      `Payment: ${order.payment_method}`,
+      `Status: ${order.status}`
+    ].join("\n");
+
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [toEmail],
+        reply_to: order.email,
+        subject: `New Eyeconic Order ${order.order_id} - Rs.${Number(order.total).toFixed(2)}`,
+        text: textBody
+      })
+    });
+    return { sent: res.ok };
+  } catch {
+    return { sent: false };
+  }
 }
 
 module.exports = {
+  isDevMode,
   jsonResponse,
   resolveRequestOrigin,
   verifyRequestOrigin,
   getClientIp,
   checkRateLimit,
   safeJsonParse,
+  stripControlChars,
+  normalizeIndianPhone,
   sanitizeCustomer,
   computeServerOrder,
   generateOrderId,
+  getOrderTokenSecret,
   signOrderToken,
   verifyOrderToken,
-  getSupabaseServerConfig
+  getSupabaseServerConfig,
+  saveOrderIdempotently,
+  sendServerOrderEmail
 };

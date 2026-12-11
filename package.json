@@ -4,7 +4,12 @@
   "description": "Eyeconic jewelry & accessories e-commerce storefront",
   "main": "server.js",
   "scripts": {
+    "build:css": "tailwindcss -i tailwind.input.css -o public/tailwind.css --minify",
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "node --test tests/security.test.js"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.19"
   }
 }

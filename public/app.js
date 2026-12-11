@@ -1,12 +1,12 @@
 (() => {
-  const { categories, mensCollectionCategory, mensSubcategories = [], products, policies } = window.EYECONIC_DATA;
+  const { categories, mensCollectionCategory, mensSubcategories = [], products, policies, navItems = [], bundleVibes = [] } = window.EYECONIC_DATA;
   const CART_STORAGE_KEY = "eyeconic_cart_v1";
+  const WISHLIST_STORAGE_KEY = "eyeconic_wishlist_v1";
   const ORDERS_STORAGE_KEY = "eyeconic_orders_v1";
   const COUPON_STORAGE_KEY = "eyeconic_coupon_v1";
   const ADMIN_SESSION_STORAGE_KEY = "eyeconic_admin_session_v1";
   const SUPABASE_URL = "https://inolzqwmaewoqmocyynt.supabase.co";
   const SUPABASE_KEY = "sb_publishable_J5416kZxGoNm542sBRSBzw_u9yHXa7f";
-  const OWNER_NOTIFICATION_EMAIL = "sohamchandanshive9@gmail.com";
   const STORE_COUPONS = [
     { code: "EYE10", minExclusive: 499, discountPercent: 10, label: "10% OFF on orders above ₹499" },
     { code: "EYE15", minExclusive: 799, discountPercent: 15, label: "15% OFF on orders above ₹799" }
@@ -89,10 +89,17 @@
     }
   }
 
-  function getCartDiscountSummary(subtotal, manualCode = loadAppliedCoupon()) {
+  function hasCompleteBundleInCart(cartItems) {
+    if (!Array.isArray(cartItems) || cartItems.length === 0 || bundleVibes.length === 0) return false;
+    const slugSet = new Set(cartItems.filter((it) => it && it.qty >= 1).map((it) => (it.product ? it.product.slug : it.slug)));
+    return bundleVibes.some((b) => Array.isArray(b.slugs) && b.slugs.length === 3 && b.slugs.every((s) => slugSet.has(s)));
+  }
+
+  function getCartDiscountSummary(subtotal, manualCode = loadAppliedCoupon(), cartItems = null) {
     let autoDiscountPercent = 0;
     let activeCode = "";
     let tierReason = "";
+    const bundleMatched = hasCompleteBundleInCart(cartItems || loadCart());
 
     if (subtotal > 799) {
       autoDiscountPercent = 15;
@@ -102,6 +109,10 @@
       autoDiscountPercent = 10;
       activeCode = "EYE10";
       tierReason = "Direct 10% OFF (Above ₹499)";
+    } else if (bundleMatched) {
+      autoDiscountPercent = 10;
+      activeCode = "BUNDLE10";
+      tierReason = "Curated 3-Piece Bundle Savings (10% OFF)";
     }
 
     const matchedManual = STORE_COUPONS.find((c) => c.code === manualCode && subtotal > c.minExclusive);
@@ -117,47 +128,23 @@
       finalTotal,
       effectiveCode,
       tierReason,
+      bundleMatched,
       isAutoApplied: discountPercent > 0 && (!matchedManual || matchedManual.code === activeCode)
     };
   }
 
-  // --- Supabase Client Helpers (Publishable Key + RLS) ---
-  async function supabasePlaceOrder(payload) {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/orders`, {
+  // --- Rate-Limited Track Order Proxy & Supabase Admin Helpers ---
+  async function supabaseTrackOrder(orderId, contact, mode = "email") {
+    const res = await fetch("/.netlify/functions/track-order", {
       method: "POST",
       headers: {
-        "Content-Type": "application/json",
-        apikey: SUPABASE_KEY,
-        Prefer: "return=minimal"
+        "Content-Type": "application/json"
       },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) {
-      let msg = `Supabase error (${res.status})`;
-      try {
-        const errBody = await res.json();
-        if (errBody && errBody.message) msg = errBody.message;
-      } catch {}
-      throw new Error(msg);
-    }
-    return true;
-  }
-
-  async function supabaseTrackOrder(orderId, contact) {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/track_eyeconic_order`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        apikey: SUPABASE_KEY
-      },
-      body: JSON.stringify({
-        p_order_id: orderId,
-        p_contact: contact
-      })
+      body: JSON.stringify({ orderId, contact, mode })
     });
     if (!res.ok) return null;
-    const rows = await res.json();
-    return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    const data = await res.json().catch(() => null);
+    return data && data.found ? data.order : null;
   }
 
   function loadAdminSession() {
@@ -166,9 +153,8 @@
       const raw = safeJsonParseLocal(sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY), null);
       if (raw && typeof raw.access_token === "string") {
         const claims = parseJwtPayload(raw.access_token);
-        const tokenEmail = claims && typeof claims.email === "string" ? claims.email.toLowerCase() : "";
         const isNotExpired = claims && typeof claims.exp === "number" && claims.exp * 1000 > Date.now() + 10000;
-        if (isNotExpired && tokenEmail === OWNER_NOTIFICATION_EMAIL.toLowerCase()) {
+        if (isNotExpired) {
           return raw;
         }
       }
@@ -211,11 +197,6 @@
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error_description || data.msg || data.message || "Invalid email or password");
-    }
-    const claims = parseJwtPayload(data.access_token);
-    const signedInEmail = claims && typeof claims.email === "string" ? claims.email.toLowerCase() : "";
-    if (signedInEmail !== OWNER_NOTIFICATION_EMAIL.toLowerCase()) {
-      throw new Error("Unauthorized account for Eyeconic Admin");
     }
     saveAdminSession(data);
     return data;
@@ -305,50 +286,87 @@
     return true;
   }
 
-  async function sendOrderEmailNotification(order) {
-    try {
-      const itemsSummary = (order.items || [])
-        .map((it) => `${it.qty}x ${it.name} (Rs.${formatINR(it.lineTotal || it.price * it.qty)})`)
-        .join(" | ");
-      const discountLine =
-        order.discount_percent > 0
-          ? `${order.discount_percent}% OFF (${order.coupon_code || "AUTO"}) - Saved Rs.${formatINR(order.discount_amount)}`
-          : "None";
+  function loadWishlist() {
+    const parsed = safeJsonParseLocal(localStorage.getItem(WISHLIST_STORAGE_KEY), []);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((slug) => typeof slug === "string" && getProductBySlug(slug));
+  }
 
-      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
-      const res = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(OWNER_NOTIFICATION_EMAIL)}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json"
-        },
-        signal: controller ? controller.signal : undefined,
-        body: JSON.stringify({
-          _subject: `New Eyeconic Order ${order.order_id} - Rs.${formatINR(order.total)}`,
-          _template: "table",
-          _replyto: order.email,
-          Order_ID: order.order_id,
-          Customer_Name: order.customer_name,
-          Phone: order.phone,
-          Email: order.email,
-          Shipping_Address: order.shipping_address,
-          Items: itemsSummary,
-          Subtotal: `Rs.${formatINR(order.subtotal)}`,
-          Discount: discountLine,
-          Total_Payable: `Rs.${formatINR(order.total)}`,
-          Payment: order.payment_method || "Razorpay Online",
-          Status: order.status
-        })
-      });
-      if (timer) clearTimeout(timer);
-      const result = await res.json().catch(() => null);
-      if (res.ok && result && (result.success === true || result.success === "true")) {
-        return { sent: true, message: "Store owner notified by email" };
+  function saveWishlist(list) {
+    localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify(list));
+    updateWishlistBadges();
+  }
+
+  function isWishlisted(slug) {
+    return loadWishlist().includes(slug);
+  }
+
+  function toggleWishlist(slug) {
+    const product = getProductBySlug(slug);
+    if (!product) return false;
+    const list = loadWishlist();
+    const exists = list.includes(slug);
+    const next = exists ? list.filter((s) => s !== slug) : [slug, ...list];
+    saveWishlist(next);
+    showToast(exists ? `Removed "${product.name}" from wishlist` : `Saved "${product.name}" to wishlist`);
+    return !exists;
+  }
+
+  function updateWishlistBadges() {
+    const count = loadWishlist().length;
+    document.querySelectorAll("[data-wishlist-badge]").forEach((el) => {
+      el.textContent = count;
+      if (count > 0) {
+        el.classList.remove("hidden");
+      } else {
+        el.classList.add("hidden");
       }
-      return { sent: false, message: (result && result.message) || `Email status ${res.status}` };
-    } catch (err) {
-      return { sent: false, message: err.message || "Email notification skipped" };
+    });
+  }
+
+  function renderSharedNavigation() {
+    const desktopNav = document.getElementById("desktopSecondaryNav");
+    const mobileNav = document.getElementById("mobileDrawerNav");
+    const footerCats = document.getElementById("footerCategoriesList");
+
+    if (desktopNav && navItems.length > 0) {
+      desktopNav.innerHTML = navItems
+        .map(
+          (item) => `
+            <a href="${escapeHtml(item.href)}" data-link data-nav-key="${escapeHtml(item.key)}" class="relative px-3.5 py-1.5 rounded-full text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all whitespace-nowrap">
+              <span>${escapeHtml(item.label)}</span>
+            </a>
+          `
+        )
+        .join("");
+    }
+
+    if (mobileNav && navItems.length > 0) {
+      mobileNav.innerHTML = navItems
+        .map(
+          (item) => `
+            <a href="${escapeHtml(item.href)}" data-link data-mobile-nav-key="${escapeHtml(item.key)}" class="relative pb-2 text-muted hover:text-foreground flex items-center gap-2">
+              ${item.key === "bestsellers" ? '<i class="fas fa-star text-primary text-xs"></i>' : ""}
+              <span>${escapeHtml(item.label)}</span>
+              <span class="mobile-nav-bar hidden absolute left-0 bottom-0 w-10 h-[2px] bg-primary"></span>
+            </a>
+          `
+        )
+        .join("");
+    }
+
+    if (footerCats) {
+      const footerSlugs = ["rings", "necklaces", "bracelets", "earrings", "jewellery-box", "under-99"];
+      const items = [
+        ...footerSlugs.map((slug) => getCategoryBySlug(slug)).filter(Boolean).map((c) => ({
+          label: c.name,
+          href: `/products?category=${encodeURIComponent(c.slug)}`
+        })),
+        { label: "Men's Collection", href: "/products?category=mens-accessories" }
+      ];
+      footerCats.innerHTML = items
+        .map((it) => `<li><a href="${escapeHtml(it.href)}" data-link class="hover:text-[#EEE2D4] transition-colors">${escapeHtml(it.label)}</a></li>`)
+        .join("");
     }
   }
 
@@ -501,6 +519,7 @@
     const newBadge = product.isNew
       ? `<span class="bg-[#32191D] text-[#D7C6B4] text-[9px] lg:text-[10px] font-ibm-plex-sans font-semibold tracking-wider uppercase px-2 py-1 rounded-full shadow-sm">NEW</span>`
       : "";
+    const saved = isWishlisted(product.slug);
 
     const priceOrStockHtml = product.inStock
       ? `<div class="flex items-center justify-between gap-2 w-full" data-product-price-row>
@@ -508,9 +527,9 @@
              <span class="product-price-current font-inter font-semibold text-[13px] text-[#32191D]">₹<span>${formatINR(product.price)}</span></span>
              ${hasDiscount ? `<span class="product-price-original text-[12px] line-through font-urbanist font-normal text-[#6E534F]">₹${formatINR(product.originalPrice)}</span>` : ""}
            </div>
-           <span class="w-7 h-7 rounded-full bg-[#D7C6B4] border border-[#B09D8F] text-[#471D1F] group-hover:bg-[#471D1F] group-hover:text-[#EEE2D4] group-hover:border-[#471D1F] flex items-center justify-center transition-colors shrink-0" title="View product">
-             <i class="fas fa-arrow-right text-[10px]"></i>
-           </span>
+           <button type="button" data-quick-add="${escapeHtml(product.slug)}" aria-label="Quick add ${escapeHtml(product.name)} to cart" class="w-8 h-8 rounded-full bg-[#D7C6B4] border border-[#B09D8F] text-[#471D1F] hover:bg-[#471D1F] hover:text-[#EEE2D4] hover:border-[#471D1F] flex items-center justify-center transition-colors shrink-0 cursor-pointer" title="Add to cart">
+             <i class="fas fa-shopping-bag text-[11px]"></i>
+           </button>
          </div>`
       : `<div class="flex items-center justify-between w-full" data-product-out-of-stock>
            <span class="font-ibm-plex-sans font-semibold text-[11px] tracking-wider uppercase px-2 py-0.5 rounded bg-[#471D1F]/10 text-[#471D1F]">OUT OF STOCK</span>
@@ -519,12 +538,15 @@
     return `
       <a href="/products/${encodeURIComponent(product.slug)}" data-link class="product-card block group rounded-xl border border-[#B09D8F]/55">
         <div class="relative overflow-hidden bg-[#E4D5C5]">
-          <div class="relative w-full aspect-[3/4] overflow-hidden product-image-container">
+          <div class="relative w-full aspect-[3/4] overflow-hidden product-image-container img-shimmer">
             <img src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" loading="lazy" class="product-image absolute inset-0 w-full h-full object-cover">
           </div>
-          <div class="absolute top-2.5 left-2.5 flex flex-wrap gap-1.5 max-w-[calc(100%-1.25rem)] font-ibm-plex-sans font-semibold" data-product-badges>
+          <div class="absolute top-2.5 left-2.5 flex flex-wrap gap-1.5 max-w-[calc(100%-3rem)] font-ibm-plex-sans font-semibold" data-product-badges>
             ${newBadge}${discountBadge}
           </div>
+          <button type="button" data-wishlist-toggle="${escapeHtml(product.slug)}" aria-label="Save ${escapeHtml(product.name)} to wishlist" class="absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-[#EEE2D4]/90 border border-[#B09D8F]/60 flex items-center justify-center text-[#471D1F] hover:bg-[#EEE2D4] shadow-sm cursor-pointer transition-colors">
+            <i class="${saved ? "fas text-red-600" : "far"} fa-heart text-xs"></i>
+          </button>
         </div>
         <div class="pt-3 px-3 pb-3.5 lg:pt-3.5 lg:px-3.5 lg:pb-4 flex flex-col bg-[#EEE2D4]">
           <h3 class="font-ibm-plex-sans font-medium text-[#32191D] text-[13.5px] lg:text-[14px] mb-1.5 leading-snug line-clamp-1 group-hover:text-[#471D1F] transition-colors">${escapeHtml(product.name)}</h3>
@@ -545,7 +567,7 @@
       .map(
         (cat) => `
           <div class="swiper-slide">
-            <a href="/products?category=${encodeURIComponent(cat.slug)}" data-link class="group block relative rounded-2xl border border-[#B09D8F]/45 overflow-hidden shadow-[0_14px_34px_rgba(30,14,17,0.34)] hover:shadow-[0_22px_48px_rgba(30,14,17,0.5)] transition-all duration-300 h-[440px]">
+            <a href="/products?category=${encodeURIComponent(cat.slug)}" data-link class="group block relative rounded-2xl border border-[#B09D8F]/45 overflow-hidden shadow-[0_14px_34px_rgba(30,14,17,0.34)] hover:shadow-[0_22px_48px_rgba(30,14,17,0.5)] transition-all duration-300 h-[440px] img-shimmer">
               <img src="${escapeHtml(cat.image)}" alt="${escapeHtml(cat.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500">
               <div class="absolute inset-x-0 bottom-0 min-h-[200px] flex flex-col justify-end items-center text-center px-5 pb-6" style="background: linear-gradient(to top, rgba(50, 25, 29, 0.94) 0%, rgba(71, 29, 31, 0.82) 45%, rgba(71, 29, 31, 0.35) 75%, transparent 100%);">
                 <h3 class="text-[#EEE2D4] text-[20px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(cat.name)}</h3>
@@ -561,7 +583,7 @@
     const mobileCards = categories
       .map(
         (cat) => `
-          <a href="/products?category=${encodeURIComponent(cat.slug)}" data-link class="group block w-full relative rounded-xl border border-[#B09D8F]/45 overflow-hidden aspect-[3/4] shadow-[0_10px_24px_rgba(30,14,17,0.28)]">
+          <a href="/products?category=${encodeURIComponent(cat.slug)}" data-link class="group block w-full relative rounded-xl border border-[#B09D8F]/45 overflow-hidden aspect-[3/4] shadow-[0_10px_24px_rgba(30,14,17,0.28)] img-shimmer">
             <img src="${escapeHtml(cat.image)}" alt="${escapeHtml(cat.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
             <div class="absolute inset-x-0 bottom-0 min-h-[115px] flex flex-col justify-end items-center text-center px-3 pb-4" style="background: linear-gradient(to top, rgba(50, 25, 29, 0.94) 0%, rgba(71, 29, 31, 0.78) 48%, rgba(71, 29, 31, 0.35) 78%, transparent 100%);">
               <h3 class="text-[#EEE2D4] text-[15px] sm:text-[18px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(cat.name)}</h3>
@@ -572,30 +594,29 @@
       .join("");
 
     const mensCount = products.filter((p) => p.categories.includes("mens-accessories")).length;
+    const mensShowcaseCards = mensSubcategories
+      .map((sub) => {
+        const subCount = products.filter((p) => p.categories.includes(sub.slug)).length;
+        return `
+          <a href="/products?category=${encodeURIComponent(sub.slug)}" data-link class="group block relative rounded-2xl border border-[#B09D8F]/45 overflow-hidden aspect-[3/4] shadow-[0_12px_30px_rgba(30,14,17,0.34)] hover:shadow-[0_20px_44px_rgba(30,14,17,0.48)] transition-all duration-300 img-shimmer">
+            <img src="${escapeHtml(sub.image)}" alt="${escapeHtml(sub.fullName || sub.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+            <div class="absolute inset-x-0 bottom-0 min-h-[160px] flex flex-col justify-end items-center text-center px-4 pb-5" style="background: linear-gradient(to top, rgba(50, 25, 29, 0.95) 0%, rgba(71, 29, 31, 0.8) 50%, rgba(71, 29, 31, 0.25) 80%, transparent 100%);">
+              <h3 class="text-[#EEE2D4] text-[16px] sm:text-[19px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(sub.fullName || sub.name)}</h3>
+              <p class="text-[#D7C6B4]/90 text-[11px] sm:text-[12px] font-ibm-plex-sans mt-1 line-clamp-2 hidden sm:block">${escapeHtml(sub.subtitle || "")}</p>
+              <span class="mt-2 inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-ibm-plex-sans uppercase tracking-[0.16em] text-[#D7C6B4]">
+                ${subCount} Pieces <i class="fas fa-arrow-right text-[9px]"></i>
+              </span>
+            </div>
+          </a>
+        `;
+      })
+      .join("");
 
-    const bundleVibes = [
-      {
-        id: "minimal",
-        label: "Everyday Minimal",
-        slugs: ["star-promise-necklace", "red-stone-promise-ring", "lily-charm-bracelet"]
-      },
-      {
-        id: "mens",
-        label: "Men's Edit",
-        slugs: ["star-double-layer-stainless-steel-bracelet", "new-y2k-adjustable-ring-e", "silver-dolphin-pendant"]
-      },
-      {
-        id: "under99",
-        label: "Under ₹99 Steals",
-        slugs: ["rhinestone-bracelet-pink-stone", "y2k-bow-earring", "angel-heart-y2k-pendant"]
-      },
-      {
-        id: "party",
-        label: "Party Sparkle",
-        slugs: ["honeybee-promise-necklace", "pink-teardrop-dainty-hanging-hoop", "rhinestone-bracelet-white-stone"]
-      }
-    ];
-    let activeBundle = bundleVibes[0];
+    let activeBundle = bundleVibes[0] || {
+      id: "minimal",
+      label: "Everyday Minimal",
+      slugs: ["star-promise-necklace", "red-stone-promise-ring", "lily-charm-bracelet"]
+    };
 
     function getBundleProducts(bundle) {
       return bundle.slugs
@@ -606,7 +627,8 @@
     function getBundlePricing(bundle) {
       const items = getBundleProducts(bundle);
       const subtotal = items.reduce((sum, item) => sum + item.price, 0);
-      const discount = getCartDiscountSummary(subtotal, "");
+      const bundleCartShape = items.map((item) => ({ slug: item.slug, qty: 1 }));
+      const discount = getCartDiscountSummary(subtotal, "", bundleCartShape);
       return { items, subtotal, discount };
     }
 
@@ -616,7 +638,7 @@
         .map(
           (item) => `
             <a href="/products/${encodeURIComponent(item.slug)}" data-link class="group block rounded-xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-[0_12px_28px_rgba(30,14,17,0.3)] hover:-translate-y-1.5 transition-all duration-300">
-              <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5]">
+              <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5] img-shimmer">
                 <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
               </div>
               <div class="p-2.5 sm:p-3.5 text-center bg-[#EEE2D4]">
@@ -642,13 +664,14 @@
         : `Add 3-Piece Bundle (₹${initialBundlePricing.subtotal})`;
     const initialBundleNote =
       initialBundlePricing.discount.discountPercent > 0
-        ? `Qualifies for direct ${initialBundlePricing.discount.discountPercent}% OFF (${initialBundlePricing.discount.effectiveCode})`
+        ? `Bundle Savings: ${initialBundlePricing.discount.discountPercent}% OFF (${initialBundlePricing.discount.effectiveCode})`
         : "Complete 3-piece curated look";
 
+    const sparkleSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-4 h-4 sm:w-5 sm:h-5 text-[#D7C6B4] shrink-0" aria-hidden="true"><path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z"/></svg>`;
     const offerRunwayGroupHtml = `
       <div class="offer-marquee-group gap-8 sm:gap-12 pr-8 sm:pr-12">
         <button type="button" data-copy-coupon="EYE10" class="group inline-flex items-center gap-3 sm:gap-4 cursor-pointer text-left">
-          <span class="text-[#D7C6B4] text-lg sm:text-xl">✦</span>
+          ${sparkleSvg}
           <span class="font-urbanist font-semibold text-[18px] sm:text-[22px] md:text-[26px] tracking-[-0.01em] text-[#EEE2D4]">
             BUY ABOVE ₹499 <span class="font-editorial italic font-semibold text-[#D7C6B4] mx-1">Get Direct 10% OFF</span>
           </span>
@@ -658,7 +681,7 @@
         </button>
 
         <button type="button" data-copy-coupon="EYE15" class="group inline-flex items-center gap-3 sm:gap-4 cursor-pointer text-left">
-          <span class="text-[#EEE2D4] text-lg sm:text-xl">✦</span>
+          ${sparkleSvg}
           <span class="font-urbanist font-semibold text-[18px] sm:text-[22px] md:text-[26px] tracking-[-0.01em] text-[#EEE2D4]">
             BUY ABOVE ₹799 <span class="font-editorial italic font-semibold text-[#D7C6B4] mx-1">Get Direct 15% OFF</span>
           </span>
@@ -668,22 +691,65 @@
         </button>
 
         <a href="/products" data-link class="inline-flex items-center gap-3 hover:opacity-85 transition-opacity">
-          <span class="text-[#D7C6B4] text-lg sm:text-xl">✦</span>
+          ${sparkleSvg}
           <span class="font-urbanist font-medium text-[17px] sm:text-[21px] md:text-[24px] text-[#D7C6B4]">
-            AUTO-APPLIED AT CHECKOUT <span class="font-editorial italic text-[#EEE2D4] ml-1">No Extra Steps</span>
+            FREE SHIPPING PAN-INDIA <span class="font-editorial italic text-[#EEE2D4] ml-1">Via India Post</span>
           </span>
         </a>
       </div>
     `;
 
+    const heroHighlightProduct = getProductBySlug("star-promise-necklace") || products[0];
+
     appMain.innerHTML = `
       <!-- Big Flowing Marketing Offer Runway Marquee -->
-      <section class="offer-marquee-wrap relative overflow-hidden bg-gradient-to-r from-[#32191D] via-[#3F1A1D] to-[#32191D] border-b border-[#B09D8F]/35 py-5 sm:py-6 shadow-[0_10px_28px_rgba(30,14,17,0.28)]">
+      <section class="offer-marquee-wrap relative overflow-hidden bg-gradient-to-r from-[#32191D] via-[#3F1A1D] to-[#32191D] border-b border-[#B09D8F]/35 py-4 sm:py-5 shadow-[0_10px_28px_rgba(30,14,17,0.28)]">
         <div class="pointer-events-none absolute inset-y-0 left-0 w-12 sm:w-20 bg-gradient-to-r from-[#32191D] to-transparent z-10"></div>
         <div class="pointer-events-none absolute inset-y-0 right-0 w-12 sm:w-20 bg-gradient-to-l from-[#32191D] to-transparent z-10"></div>
         <div class="offer-marquee-track items-center whitespace-nowrap">
           ${offerRunwayGroupHtml}
           ${offerRunwayGroupHtml}
+        </div>
+      </section>
+
+      <!-- Compact Editorial Hero Banner -->
+      <section class="bg-gradient-to-br from-[#32191D] via-[#471D1F] to-[#2C1417] border-b border-[#B09D8F]/25 py-8 md:py-12">
+        <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+            <div class="lg:col-span-7 text-center lg:text-left space-y-4">
+              <span class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#EEE2D4]/10 border border-[#B09D8F]/40 text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#D7C6B4]">
+                Anti-Tarnish Everyday Jewels · Starting ₹45
+              </span>
+              <h1 class="font-urbanist font-semibold text-[34px] sm:text-[44px] lg:text-[52px] text-[#EEE2D4] tracking-[-0.025em] leading-[1.08]">
+                Delicate Sparkle, <span class="font-editorial italic font-semibold text-[#D7C6B4]">Unmistakably Eyeconic.</span>
+              </h1>
+              <p class="font-ibm-plex-sans text-sm sm:text-[15px] text-[#D7C6B4]/90 max-w-xl mx-auto lg:mx-0">
+                Curated promise rings, tulip bracelets, dainty earrings &amp; stainless steel pieces with FREE shipping across India.
+              </p>
+              <div class="flex flex-wrap items-center justify-center lg:justify-start gap-3 pt-1">
+                <a href="/products?category=bestsellers" data-link class="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-[#EEE2D4] hover:bg-[#D7C6B4] text-[#32191D] text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider shadow-md transition-colors">
+                  <span>Shop Bestsellers</span>
+                  <i class="fas fa-arrow-right text-[10px]"></i>
+                </a>
+                <a href="/products?category=under-99" data-link class="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-transparent border border-[#B09D8F]/65 hover:bg-[#EEE2D4]/15 text-[#EEE2D4] text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider transition-colors">
+                  <span>Explore Under ₹99</span>
+                </a>
+              </div>
+            </div>
+            <div class="hidden lg:grid lg:col-span-5 grid-cols-2 gap-4 items-center">
+              <a href="/products/${encodeURIComponent(heroHighlightProduct.slug)}" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-xl aspect-[3/4] img-shimmer">
+                <img src="${escapeHtml(heroHighlightProduct.image)}" alt="${escapeHtml(heroHighlightProduct.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+              </a>
+              <div class="space-y-4">
+                <a href="/products?category=rings" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-lg aspect-square img-shimmer">
+                  <img src="${escapeHtml(categories[3].image)}" alt="Promise & Tulip Rings" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                </a>
+                <a href="/products?category=bracelets" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-lg aspect-square img-shimmer">
+                  <img src="${escapeHtml(categories[1].image)}" alt="Tulip Bracelets" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                </a>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -724,38 +790,24 @@
         </div>
       </section>
 
-      <!-- Separate Men's Collection Section (Single Showcase Card; Sub-Types Inside) -->
+      <!-- Men's Collection Showcase (4 Balanced Sub-Type Cards) -->
       <section class="bg-background py-8 md:py-12 border-t border-[#B09D8F]/20">
         <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
-          <div class="text-center lg:text-left mb-6 md:mb-8">
-            <span class="inline-block text-[11px] font-ibm-plex-sans uppercase tracking-[0.22em] text-[#D7C6B4] mb-1">Signature Edit</span>
-            <h2 class="font-urbanist font-medium text-[26px] md:text-[36px] xl:text-[40px] text-[#EEE2D4] tracking-[-0.02em] leading-tight">
-              Men's <span class="font-editorial italic font-semibold text-[#D7C6B4]">Collection</span>
-            </h2>
-          </div>
-
-          <!-- Desktop Card (matches carousel card size) -->
-          <div class="hidden lg:block">
-            <a href="/products?category=mens-accessories" data-link class="group block relative w-[360px] h-[440px] rounded-2xl border border-[#B09D8F]/45 overflow-hidden shadow-[0_14px_34px_rgba(30,14,17,0.34)] hover:shadow-[0_22px_48px_rgba(30,14,17,0.5)] transition-all duration-300">
-              <img src="${escapeHtml(mensCollectionCategory.image)}" alt="${escapeHtml(mensCollectionCategory.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500">
-              <div class="absolute inset-x-0 bottom-0 min-h-[210px] flex flex-col justify-end items-center text-center px-5 pb-6" style="background: linear-gradient(to top, rgba(50, 25, 29, 0.94) 0%, rgba(71, 29, 31, 0.82) 45%, rgba(71, 29, 31, 0.35) 75%, transparent 100%);">
-                <h3 class="text-[#EEE2D4] text-[20px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(mensCollectionCategory.name)}</h3>
-                <p class="text-[#D7C6B4]/90 text-[13px] font-ibm-plex-sans font-normal mt-1 line-clamp-2">${escapeHtml(mensCollectionCategory.subtitle)} (${mensCount} items)</p>
-                <span class="mt-2 text-[11px] font-ibm-plex-sans text-[#D7C6B4]/90">Bracelets • Rings • Earrings • Neck Pieces</span>
-                <span class="mt-3 inline-flex items-center gap-1.5 text-[11px] font-ibm-plex-sans uppercase tracking-[0.18em] text-[#D7C6B4]">Explore <i class="fas fa-arrow-right text-[9px]"></i></span>
-              </div>
+          <div class="flex flex-col lg:flex-row lg:items-end justify-between mb-6 md:mb-8 gap-2">
+            <div class="text-center lg:text-left">
+              <span class="inline-block text-[11px] font-ibm-plex-sans uppercase tracking-[0.22em] text-[#D7C6B4] mb-1">Signature Edit</span>
+              <h2 class="font-urbanist font-medium text-[26px] md:text-[36px] xl:text-[40px] text-[#EEE2D4] tracking-[-0.02em] leading-tight">
+                Men's <span class="font-editorial italic font-semibold text-[#D7C6B4]">Collection</span>
+              </h2>
+            </div>
+            <a href="/products?category=mens-accessories" data-link class="inline-flex items-center justify-center lg:justify-start gap-2 text-xs font-ibm-plex-sans uppercase tracking-[0.16em] text-[#D7C6B4] hover:text-[#EEE2D4] border-b border-[#B09D8F]/50 pb-1 self-center lg:self-auto transition-colors">
+              <span>Explore All ${mensCount} Men's Pieces</span>
+              <i class="fas fa-arrow-right text-[10px]"></i>
             </a>
           </div>
 
-          <!-- Mobile & Tablet Card (matches 2-column grid card size) -->
-          <div class="grid grid-cols-2 gap-2.5 sm:gap-3 lg:hidden">
-            <a href="/products?category=mens-accessories" data-link class="group block w-full relative rounded-xl border border-[#B09D8F]/45 overflow-hidden aspect-[3/4] shadow-[0_10px_24px_rgba(30,14,17,0.28)]">
-              <img src="${escapeHtml(mensCollectionCategory.image)}" alt="${escapeHtml(mensCollectionCategory.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
-              <div class="absolute inset-x-0 bottom-0 min-h-[120px] flex flex-col justify-end items-center text-center px-3 pb-4" style="background: linear-gradient(to top, rgba(50, 25, 29, 0.94) 0%, rgba(71, 29, 31, 0.78) 48%, rgba(71, 29, 31, 0.35) 78%, transparent 100%);">
-                <h3 class="text-[#EEE2D4] text-[15px] sm:text-[18px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(mensCollectionCategory.name)}</h3>
-                <span class="mt-0.5 text-[10px] font-ibm-plex-sans text-[#D7C6B4]">${mensCount} Pieces</span>
-              </div>
-            </a>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
+            ${mensShowcaseCards}
           </div>
         </div>
       </section>
@@ -791,7 +843,7 @@
             <div class="mt-6 flex flex-col sm:flex-row items-center justify-between gap-3 rounded-2xl sm:rounded-full border border-[#B09D8F]/35 bg-[#32191D]/80 px-5 py-3 max-w-4xl mx-auto">
               <div class="text-center sm:text-left">
                 <p class="text-xs sm:text-[13px] font-ibm-plex-sans text-[#EEE2D4] font-medium" id="bundleTitleText">${escapeHtml(activeBundle.label)} · 3 Matching Pieces</p>
-                <p class="text-[11px] font-ibm-plex-sans text-[#D7C6B4]">Direct 10% OFF above ₹499 · Direct 15% OFF above ₹799</p>
+                <p class="text-[11px] font-ibm-plex-sans text-[#D7C6B4]">Includes 10% Curated Bundle Savings · 15% OFF above ₹799</p>
               </div>
               <button type="button" id="bundleAddStackBtn" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#EEE2D4] hover:bg-[#D7C6B4] text-[#32191D] text-xs font-ibm-plex-sans font-semibold tracking-wide shadow-md transition-all cursor-pointer w-full sm:w-auto">
                 <i class="fas fa-shopping-bag text-[11px]"></i>
@@ -834,7 +886,7 @@
           if (bundleOfferNoteEl) {
             bundleOfferNoteEl.textContent =
               pricing.discount.discountPercent > 0
-                ? `Qualifies for direct ${pricing.discount.discountPercent}% OFF (${pricing.discount.effectiveCode})`
+                ? `Bundle Savings: ${pricing.discount.discountPercent}% OFF (${pricing.discount.effectiveCode})`
                 : "Complete 3-piece curated look";
           }
           if (bundleAddStackLabel) bundleAddStackLabel.textContent = formatBundleActionText(pricing);
@@ -922,14 +974,16 @@
     if (categorySlug === "bestsellers") setActiveNav("bestsellers");
     else if (categorySlug === "rings") setActiveNav("rings");
     else if (categorySlug === "necklaces") setActiveNav("necklaces");
-    else if (categorySlug === "bracelets") setActiveNav("bracelets");
+    else if (categorySlug === "bracelets" || categorySlug === "bracelets-1") setActiveNav("bracelets");
+    else if (categorySlug === "earrings") setActiveNav("earrings");
+    else if (categorySlug === "jewellery-box") setActiveNav("jewellery-box");
     else if (categorySlug === "mens-accessories" || isMensSubcategory) setActiveNav("mens-accessories");
     else setActiveNav("");
 
     const state = {
       inStockOnly: false,
       newArrivalsOnly: false,
-      brandEyeconic: false,
+      priceRange: "all",
       sortBy: "newest"
     };
 
@@ -951,8 +1005,12 @@
       if (state.newArrivalsOnly) {
         list = list.filter((p) => p.isNew);
       }
-      if (state.brandEyeconic) {
-        list = list.filter((p) => p.brand === "Eyeconic");
+      if (state.priceRange === "under-99") {
+        list = list.filter((p) => p.price <= 99);
+      } else if (state.priceRange === "100-299") {
+        list = list.filter((p) => p.price >= 100 && p.price <= 299);
+      } else if (state.priceRange === "300-plus") {
+        list = list.filter((p) => p.price >= 300);
       }
 
       switch (state.sortBy) {
@@ -970,9 +1028,6 @@
           break;
         case "name-desc":
           list.sort((a, b) => b.name.localeCompare(a.name));
-          break;
-        case "rating":
-          list.sort((a, b) => b.rating - a.rating);
           break;
         default:
           if (categorySlug === "bestsellers") {
@@ -1003,6 +1058,7 @@
           { slug: "necklaces", label: "Necklaces" },
           { slug: "bracelets", label: "Tulip Bracelets" },
           { slug: "earrings", label: "Earrings" },
+          { slug: "jewellery-box", label: "Jewellery Box" },
           { slug: "mens-accessories", label: "Men's Collection" }
         ];
     const quickFilterChips = chipSource
@@ -1104,11 +1160,23 @@
                 </div>
 
                 <div>
-                  <h4 class="font-ibm-plex-sans font-semibold text-[13px] text-foreground mb-3">Brands</h4>
-                  <div class="space-y-2.5 text-[13px] font-ibm-plex-sans text-foreground">
+                  <h4 class="font-ibm-plex-sans font-semibold text-[13px] text-foreground mb-3">Price Range</h4>
+                  <div class="space-y-2 text-[13px] font-ibm-plex-sans text-foreground">
                     <label class="flex items-center gap-2.5 cursor-pointer select-none">
-                      <input type="checkbox" id="filterBrandEyeconic" class="accent-primary">
-                      <span>Eyeconic</span>
+                      <input type="radio" name="filterPriceRange" value="all" checked class="accent-primary">
+                      <span>All Prices</span>
+                    </label>
+                    <label class="flex items-center gap-2.5 cursor-pointer select-none">
+                      <input type="radio" name="filterPriceRange" value="under-99" class="accent-primary">
+                      <span>Under ₹99</span>
+                    </label>
+                    <label class="flex items-center gap-2.5 cursor-pointer select-none">
+                      <input type="radio" name="filterPriceRange" value="100-299" class="accent-primary">
+                      <span>₹100 – ₹299</span>
+                    </label>
+                    <label class="flex items-center gap-2.5 cursor-pointer select-none">
+                      <input type="radio" name="filterPriceRange" value="300-plus" class="accent-primary">
+                      <span>₹300 &amp; Above</span>
                     </label>
                   </div>
                 </div>
@@ -1127,7 +1195,6 @@
                     <option value="price-desc">Price: High to Low</option>
                     <option value="name-asc">Name: A to Z</option>
                     <option value="name-desc">Name: Z to A</option>
-                    <option value="rating">Highest Rated</option>
                   </select>
                   <i class="fas fa-chevron-down absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-subtle pointer-events-none"></i>
                 </div>
@@ -1206,9 +1273,11 @@
       state.newArrivalsOnly = e.target.checked;
       updateGrid();
     });
-    document.getElementById("filterBrandEyeconic").addEventListener("change", (e) => {
-      state.brandEyeconic = e.target.checked;
-      updateGrid();
+    document.querySelectorAll('input[name="filterPriceRange"]').forEach((radio) => {
+      radio.addEventListener("change", (e) => {
+        state.priceRange = e.target.value;
+        updateGrid();
+      });
     });
     document.getElementById("sortSelect").addEventListener("change", (e) => {
       state.sortBy = e.target.value;
@@ -1218,10 +1287,11 @@
     function clearAll() {
       state.inStockOnly = false;
       state.newArrivalsOnly = false;
-      state.brandEyeconic = false;
+      state.priceRange = "all";
       document.getElementById("filterInStock").checked = false;
       document.getElementById("filterNewArrivals").checked = false;
-      document.getElementById("filterBrandEyeconic").checked = false;
+      const allPriceRadio = document.querySelector('input[name="filterPriceRange"][value="all"]');
+      if (allPriceRadio) allPriceRadio.checked = true;
       updateGrid();
     }
 
@@ -1245,10 +1315,14 @@
     document.title = `${product.name} | Eyeconic`;
     const primaryCat = getCategoryBySlug(product.primaryCategory) || categories[0];
 
-    if (product.categories.includes("mens-accessories")) setActiveNav("mens-accessories");
-    else if (product.categories.includes("rings")) setActiveNav("rings");
-    else if (product.categories.includes("necklaces")) setActiveNav("necklaces");
-    else if (product.categories.includes("bracelets")) setActiveNav("bracelets");
+    // Match nav state against product.primaryCategory first so breadcrumb and navbar align
+    const navSlug = primaryCat ? primaryCat.slug : "";
+    if (navSlug === "rings") setActiveNav("rings");
+    else if (navSlug === "necklaces") setActiveNav("necklaces");
+    else if (navSlug === "bracelets" || navSlug === "bracelets-1") setActiveNav("bracelets");
+    else if (navSlug === "earrings") setActiveNav("earrings");
+    else if (navSlug === "jewellery-box") setActiveNav("jewellery-box");
+    else if (navSlug === "mens-accessories" || product.categories.includes("mens-accessories")) setActiveNav("mens-accessories");
     else setActiveNav("");
 
     const hasDiscount = product.originalPrice && product.originalPrice > product.price;
@@ -1296,15 +1370,20 @@
               </div>
 
               <!-- Main Product Image -->
-              <div class="relative flex-1 bg-[#E4D5C5] rounded-sm overflow-hidden aspect-square sm:aspect-[4/4.3]">
+              <div class="relative flex-1 bg-[#E4D5C5] rounded-sm overflow-hidden aspect-square sm:aspect-[4/4.3] img-shimmer">
                 <img id="pdpMainImage" src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" class="w-full h-full object-cover">
-                <button type="button" id="shareProductBtn" aria-label="Share product" class="absolute top-4 right-4 w-10 h-10 rounded-full bg-surface shadow-md flex items-center justify-center text-foreground hover:text-primary cursor-pointer transition-colors">
-                  <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
-                    <polyline points="16 6 12 2 8 6"></polyline>
-                    <line x1="12" y1="2" x2="12" y2="15"></line>
-                  </svg>
-                </button>
+                <div class="absolute top-4 right-4 flex items-center gap-2">
+                  <button type="button" id="pdpWishlistBtn" aria-label="Save to wishlist" class="w-10 h-10 rounded-full bg-surface shadow-md flex items-center justify-center text-foreground hover:text-red-600 cursor-pointer transition-colors">
+                    <i class="${isWishlisted(product.slug) ? "fas text-red-600" : "far"} fa-heart text-base"></i>
+                  </button>
+                  <button type="button" id="shareProductBtn" aria-label="Share product" class="w-10 h-10 rounded-full bg-surface shadow-md flex items-center justify-center text-foreground hover:text-primary cursor-pointer transition-colors">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path>
+                      <polyline points="16 6 12 2 8 6"></polyline>
+                      <line x1="12" y1="2" x2="12" y2="15"></line>
+                    </svg>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1377,8 +1456,46 @@
                 </button>
               ` : ""}
 
+              <!-- Pay Securely Using & Pincode Delivery Estimator -->
+              <div class="rounded-lg bg-[#EEE2D4]/85 border border-border p-3.5 space-y-2.5 text-xs font-ibm-plex-sans">
+                <p class="font-semibold text-[#32191D] flex items-center gap-1.5">
+                  <i class="fas fa-truck text-[#471D1F]"></i>
+                  <span>Check Pan-India Delivery (FREE Shipping)</span>
+                </p>
+                <form id="pdpPincodeForm" class="flex gap-2">
+                  <input type="text" id="pdpPincodeInput" maxlength="6" inputmode="numeric" placeholder="Enter 6-digit PIN code" class="flex-1 min-w-0 px-3 py-1.5 rounded bg-[#FAF5EF] border border-border text-xs text-[#32191D] focus:outline-none focus:border-primary">
+                  <button type="submit" class="px-3.5 py-1.5 rounded bg-primary text-primary-foreground font-semibold text-xs cursor-pointer hover:bg-primary/90">Check</button>
+                </form>
+                <p id="pdpPincodeResult" class="text-[11px] text-[#6E534F]">Dispatched within 2–3 working days via India Post.</p>
+              </div>
+
+              <!-- Collapsible Product Specs, Sizing & Care -->
+              <div class="space-y-2 pt-1 text-xs font-ibm-plex-sans text-[#32191D]">
+                <details open class="rounded-lg bg-[#EEE2D4]/70 border border-border px-3.5 py-2.5">
+                  <summary class="font-semibold cursor-pointer select-none flex items-center justify-between">
+                    <span>Product Details &amp; Sizing</span>
+                    <i class="fas fa-chevron-down text-[10px] text-[#6E534F]"></i>
+                  </summary>
+                  <div class="mt-2.5 space-y-1.5 text-[#471D1F] leading-relaxed">
+                    <p>${escapeHtml(product.description || "")}</p>
+                    <p><strong>Material:</strong> ${escapeHtml(product.material || "Anti-Tarnish Finish")}</p>
+                    <p><strong>Fit / Sizing:</strong> ${escapeHtml(product.sizing || "Standard Everyday Fit")}</p>
+                  </div>
+                </details>
+                <details class="rounded-lg bg-[#EEE2D4]/70 border border-border px-3.5 py-2.5">
+                  <summary class="font-semibold cursor-pointer select-none flex items-center justify-between">
+                    <span>Jewellery Care &amp; Policies</span>
+                    <i class="fas fa-chevron-down text-[10px] text-[#6E534F]"></i>
+                  </summary>
+                  <div class="mt-2.5 space-y-1.5 text-[#471D1F] leading-relaxed">
+                    <p>${escapeHtml(product.careNote || "")}</p>
+                    <p>Prepaid UPI / Cards / Netbanking via Razorpay. <a href="/shipping-policy" data-link class="underline font-medium">Shipping Policy</a> · <a href="/refund-policy" data-link class="underline font-medium">Refund Policy</a></p>
+                  </div>
+                </details>
+              </div>
+
               <!-- Pay Securely Using -->
-              <div class="pt-4 text-center">
+              <div class="pt-3 text-center">
                 <p class="text-xs font-ibm-plex-sans text-foreground mb-3">Pay Securely Using:</p>
                 <div class="flex justify-center">
                   <img src="/assets/visacards.svg" alt="Payment Cards" class="h-10 w-auto object-contain">
@@ -1420,6 +1537,31 @@
         showToast("Share link ready: " + window.location.pathname);
       }
     });
+
+    const pdpWishlistBtn = document.getElementById("pdpWishlistBtn");
+    if (pdpWishlistBtn) {
+      pdpWishlistBtn.addEventListener("click", () => {
+        const nowSaved = toggleWishlist(product.slug);
+        pdpWishlistBtn.innerHTML = `<i class="${nowSaved ? "fas text-red-600" : "far"} fa-heart text-base"></i>`;
+      });
+    }
+
+    const pincodeForm = document.getElementById("pdpPincodeForm");
+    const pincodeInput = document.getElementById("pdpPincodeInput");
+    const pincodeResult = document.getElementById("pdpPincodeResult");
+    if (pincodeForm && pincodeInput && pincodeResult) {
+      pincodeForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const pin = pincodeInput.value.trim();
+        if (!/^[1-9][0-9]{5}$/.test(pin)) {
+          pincodeResult.className = "text-[11px] text-red-700 font-medium";
+          pincodeResult.textContent = "Please enter a valid 6-digit Indian PIN code (e.g. 400001).";
+          return;
+        }
+        pincodeResult.className = "text-[11px] text-green-700 font-medium";
+        pincodeResult.textContent = `Deliverable to PIN ${pin} · FREE India Post shipping (Est. 5–6 working days after 2–3 day dispatch).`;
+      });
+    }
 
     if (product.inStock) {
       const qtyValEl = document.getElementById("pdpQtyValue");
@@ -1489,7 +1631,9 @@
 
     const subtotal = cart.reduce((sum, item) => sum + item.product.price * item.qty, 0);
     const manualCoupon = loadAppliedCoupon();
-    const discountInfo = getCartDiscountSummary(subtotal, manualCoupon);
+    const discountInfo = getCartDiscountSummary(subtotal, manualCoupon, cart);
+    const cartSlugs = new Set(cart.map((c) => c.product.slug));
+    const cartSuggestions = products.filter((p) => p.inStock && !cartSlugs.has(p.slug)).slice(0, 4);
 
     let tierBannerHtml = "";
     if (subtotal <= 499) {
@@ -1628,7 +1772,7 @@
                 ` : ""}
                 <div class="flex justify-between text-muted">
                   <span>Shipping (India Post)</span>
-                  <span>Calculated at checkout</span>
+                  <span class="font-semibold text-green-700">FREE</span>
                 </div>
                 <div class="border-t border-border pt-3 flex justify-between font-semibold text-foreground text-base">
                   <span>Total</span>
@@ -1636,12 +1780,17 @@
                 </div>
               </div>
 
-              <form id="checkoutForm" class="space-y-3 pt-2 border-t border-border">
-                <p class="text-xs font-ibm-plex-sans font-medium text-foreground">Express Checkout (Online Payment)</p>
-                <input type="text" id="checkoutName" required placeholder="Full Name" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                <input type="email" id="checkoutEmail" required placeholder="Email Address" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                <input type="tel" id="checkoutPhone" required placeholder="Phone Number (WhatsApp / Call)" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                <textarea id="checkoutAddress" required rows="2" placeholder="Full Shipping Address &amp; PIN Code" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary"></textarea>
+              <form id="checkoutForm" class="space-y-2.5 pt-2 border-t border-border">
+                <p class="text-xs font-ibm-plex-sans font-medium text-foreground">Express Checkout (Prepaid Online Payment)</p>
+                <input type="text" id="checkoutName" required maxlength="100" placeholder="Full Name" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                <input type="email" id="checkoutEmail" required maxlength="150" placeholder="Email Address" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                <input type="tel" id="checkoutPhone" required maxlength="20" placeholder="10-Digit Mobile Number (WhatsApp / Call)" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                <input type="text" id="checkoutStreet" required maxlength="250" placeholder="House / Flat No., Building, Street &amp; Area" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                <div class="grid grid-cols-2 gap-2">
+                  <input type="text" id="checkoutCity" required maxlength="80" placeholder="City" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                  <input type="text" id="checkoutState" required maxlength="80" placeholder="State" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                </div>
+                <input type="text" id="checkoutPincode" required maxlength="6" inputmode="numeric" pattern="[1-9][0-9]{5}" placeholder="6-Digit Indian PIN Code (e.g. 400001)" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
                 <div class="rounded-lg bg-[#EEE2D4] border border-border p-3 flex items-center justify-between gap-2 text-xs font-ibm-plex-sans">
                   <div>
                     <span class="font-semibold text-[#32191D] block">Razorpay Secure Checkout</span>
@@ -1656,6 +1805,18 @@
               </form>
             </div>
           </div>
+
+          ${cartSuggestions.length > 0 ? `
+            <div class="mt-12 pt-10 border-t border-[#D7C6B4]/20">
+              <div class="flex items-center justify-between gap-4 mb-6">
+                <h2 class="font-urbanist font-medium text-xl md:text-2xl text-[#EEE2D4]">You May Also Like</h2>
+                <a href="/products" data-link class="text-xs font-ibm-plex-sans text-[#D7C6B4] hover:text-[#EEE2D4] underline">View All</a>
+              </div>
+              <div class="grid grid-cols-2 md:grid-cols-4 gap-4 lg:gap-6">
+                ${cartSuggestions.map(renderProductCard).join("")}
+              </div>
+            </div>
+          ` : ""}
         </div>
       </section>
     `;
@@ -1756,14 +1917,22 @@
       const email = document.getElementById("checkoutEmail").value.trim();
       const phone = document.getElementById("checkoutPhone").value.trim();
       const name = document.getElementById("checkoutName").value.trim();
-      const shippingAddress = document.getElementById("checkoutAddress").value.trim();
+      const street = document.getElementById("checkoutStreet").value.trim();
+      const city = document.getElementById("checkoutCity").value.trim();
+      const state = document.getElementById("checkoutState").value.trim();
+      const pincode = document.getElementById("checkoutPincode").value.trim();
       const requestItems = cart.map(({ product, qty }) => ({
         slug: product.slug,
         qty
       }));
 
-      if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || phone.replace(/\D/g, "").length < 6 || shippingAddress.length < 5) {
-        showCheckoutError("Please enter a valid name, email, phone number, and complete shipping address.");
+      const digits = phone.replace(/\D/g, "");
+      if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || digits.length < 10) {
+        showCheckoutError("Please enter a valid name, email, and 10-digit mobile number.");
+        return;
+      }
+      if (street.length < 5 || city.length < 2 || state.length < 2 || !/^[1-9][0-9]{5}$/.test(pincode)) {
+        showCheckoutError("Please enter a complete street address, city, state, and valid 6-digit PIN code.");
         return;
       }
 
@@ -1785,7 +1954,7 @@
           body: JSON.stringify({
             items: requestItems,
             couponCode: manualCoupon,
-            customer: { name, email, phone, address: shippingAddress }
+            customer: { name, email, phone, street, city, state, pincode }
           })
         });
         const createData = await createRes.json().catch(() => ({}));
@@ -1840,36 +2009,23 @@
               })
             });
             const verifyData = await verifyRes.json().catch(() => ({}));
-            if (!verifyRes.ok || !verifyData.verified || !verifyData.order) {
+            if (!verifyRes.ok || !verifyData.verified || !verifyData.order || !verifyData.orderSavedInDb) {
               throw new Error(verifyData.error || "Payment verification failed");
             }
 
             const orderPayload = verifyData.order;
             const paymentId = verifyData.paymentId || rzpResponse.razorpay_payment_id;
             const confirmedOrderId = orderPayload.order_id || serverOrderId;
-            if (!verifyData.orderSavedInDb) {
-              await supabasePlaceOrder(orderPayload);
-            }
-            const emailStatus = await sendOrderEmailNotification(orderPayload);
 
+            // Store only non-PII summary locally so personal customer data never lingers on shared devices
             const orders = safeJsonParseLocal(localStorage.getItem(ORDERS_STORAGE_KEY), []);
             orders.push({
               id: confirmedOrderId,
-              name: orderPayload.customer_name,
-              email: orderPayload.email,
-              phone: orderPayload.phone,
-              address: orderPayload.shipping_address,
-              items: orderPayload.items,
-              subtotal: orderPayload.subtotal,
-              discountPercent: orderPayload.discount_percent,
-              discountAmount: orderPayload.discount_amount,
-              couponCode: orderPayload.coupon_code || null,
               total: orderPayload.total,
-              paymentMethod: orderPayload.payment_method,
               status: orderPayload.status,
               createdAt: new Date().toISOString()
             });
-            localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
+            localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders.slice(-10)));
             saveCart([]);
             saveAppliedCoupon("");
 
@@ -1888,9 +2044,10 @@
                     <p><span class="text-subtle">Email:</span> ${escapeHtml(orderPayload.email)}</p>
                     <p><span class="text-subtle">Address:</span> ${escapeHtml(orderPayload.shipping_address)}</p>
                     ${orderPayload.discount_percent > 0 ? `<p class="text-green-700 font-medium"><span class="text-subtle">Discount Applied:</span> ${orderPayload.discount_percent}% OFF (${escapeHtml(orderPayload.coupon_code)}) · Saved ₹${formatINR(orderPayload.discount_amount)}</p>` : ""}
+                    <p><span class="text-subtle">Shipping:</span> FREE via India Post</p>
                     <p><span class="text-subtle">Total Paid:</span> ₹${formatINR(orderPayload.total)}</p>
                     <p><span class="text-subtle">Dispatch:</span> Within 2–3 working days via India Post</p>
-                    ${emailStatus.sent ? `<p class="text-green-700 font-medium"><i class="fas fa-envelope-open-text mr-1"></i> Store notification email sent</p>` : ""}
+                    ${verifyData.emailSent ? `<p class="text-green-700 font-medium"><i class="fas fa-envelope-open-text mr-1"></i> Store notification sent</p>` : ""}
                   </div>
                   <a href="/" data-link class="inline-flex items-center justify-center px-6 py-2.5 rounded-[7px] bg-primary text-primary-foreground text-xs font-ibm-plex-sans font-semibold hover:bg-primary/90">
                     Continue Shopping
@@ -1916,6 +2073,10 @@
   }
 
   // --- Policy Views ---
+  function renderPolicyParagraph(text) {
+    return `<p>${escapeHtml(text).replace("(/contact)", ' (<a href="/contact" data-link class="underline font-semibold text-primary">Contact &amp; Support</a>)')}</p>`;
+  }
+
   function renderPolicy(policyKey) {
     const policy = policies[policyKey];
     if (!policy) {
@@ -1926,12 +2087,12 @@
     document.title = policy.title;
     setActiveNav("");
 
-    const mainParagraphs = policy.paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join("");
+    const mainParagraphs = policy.paragraphs.map(renderPolicyParagraph).join("");
     const extraSections = (policy.sections || [])
       .map(
         (sec) => `
           <h2>${escapeHtml(sec.subheading)}</h2>
-          ${sec.paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join("")}
+          ${sec.paragraphs.map(renderPolicyParagraph).join("")}
         `
       )
       .join("");
@@ -1942,15 +2103,138 @@
           <div class="flex flex-col lg:flex-row items-center justify-center gap-8">
             <div class="flex-1 w-full lg:max-w-3xl bg-[#D7C6B4] border border-border rounded-lg p-6 md:p-10 shadow-sm">
               <div class="policy-content">
-                ${policyKey === "shipping-policy" || policyKey === "refund-policy" ? `<p>${escapeHtml(policy.heading)}</p>` : `<h1>${escapeHtml(policy.heading)}</h1>`}
+                <h1>${escapeHtml(policy.heading)}</h1>
                 ${mainParagraphs}
                 ${extraSections}
+              </div>
+              <div class="mt-8 pt-6 border-t border-border flex flex-wrap items-center justify-between gap-3 text-xs font-ibm-plex-sans">
+                <span class="text-subtle">Have questions about this policy or an order?</span>
+                <a href="/contact" data-link class="px-4 py-2 rounded-full bg-primary text-primary-foreground font-semibold hover:bg-primary/90">Contact Eyeconic Support</a>
               </div>
             </div>
           </div>
         </div>
       </section>
     `;
+  }
+
+  // --- Wishlist View (/wishlist) ---
+  function renderWishlist() {
+    document.title = "Saved Wishlist | Eyeconic";
+    setActiveNav("");
+    const savedItems = loadWishlist().map(getProductBySlug).filter(Boolean);
+
+    appMain.innerHTML = `
+      <section class="bg-background py-8 md:py-12">
+        <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
+          <a href="/" data-link class="inline-flex items-center gap-2 text-xs md:text-[13px] font-ibm-plex-sans text-[#D7C6B4] hover:text-[#FFFFFF] mb-4">
+            <i class="fas fa-chevron-left text-[10px]"></i>
+            <span>Continue shopping</span>
+          </a>
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+            <h1 class="font-urbanist font-semibold text-[28px] md:text-[34px] text-[#EEE2D4]">Saved Wishlist (${savedItems.length})</h1>
+          </div>
+          ${
+            savedItems.length === 0
+              ? `
+                <div class="py-16 px-6 bg-[#D7C6B4] border border-border rounded-lg text-center">
+                  <div class="w-16 h-16 rounded-full bg-[#EEE2D4] border border-border flex items-center justify-center mx-auto mb-4 text-subtle">
+                    <i class="far fa-heart text-2xl"></i>
+                  </div>
+                  <h2 class="font-ibm-plex-sans font-medium text-lg text-foreground mb-1">No saved items yet</h2>
+                  <p class="font-ibm-plex-sans text-xs text-subtle mb-6">Tap the heart icon on any ring, necklace, or bracelet to save it for later.</p>
+                  <a href="/products" data-link class="inline-flex px-6 py-2.5 rounded-[7px] bg-primary text-primary-foreground text-xs font-ibm-plex-sans font-semibold">Explore Collection</a>
+                </div>
+              `
+              : `<div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 lg:gap-6">${savedItems.map(renderProductCard).join("")}</div>`
+          }
+        </div>
+      </section>
+    `;
+  }
+
+  // --- Contact & Support View (/contact) ---
+  function renderContact() {
+    document.title = "Contact & Support | Eyeconic";
+    setActiveNav("");
+
+    appMain.innerHTML = `
+      <section class="bg-background py-10 md:py-14">
+        <div class="max-w-2xl mx-auto px-4 sm:px-6">
+          <div class="bg-[#D7C6B4] border border-border rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
+            <div>
+              <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#471D1F]">Customer Care</span>
+              <h1 class="font-urbanist font-semibold text-2xl sm:text-3xl text-[#32191D] mt-1">Contact Eyeconic Support</h1>
+              <p class="text-xs sm:text-sm font-ibm-plex-sans text-[#6E534F] mt-1.5">
+                Need help with order tracking, dispatch, or a 24-hour unboxing damage claim? Send us a message with your Order ID below.
+              </p>
+            </div>
+
+            <form id="contactSupportForm" class="space-y-3.5">
+              <div>
+                <label for="contactName" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Full Name</label>
+                <input type="text" id="contactName" required maxlength="100" placeholder="Your name" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label for="contactEmail" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Email Address</label>
+                  <input type="email" id="contactEmail" required maxlength="150" placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+                </div>
+                <div>
+                  <label for="contactOrderId" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Order ID (Optional)</label>
+                  <input type="text" id="contactOrderId" maxlength="40" placeholder="e.g. EYE-A1B2C3D4E5" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+                </div>
+              </div>
+              <div>
+                <label for="contactMessage" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Message</label>
+                <textarea id="contactMessage" required rows="4" maxlength="1500" placeholder="Share your question or parcel details (for damage claims, mention unboxing video link)..." class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary"></textarea>
+              </div>
+              <div id="contactFeedbackBox" class="hidden rounded-lg p-3 text-xs font-ibm-plex-sans"></div>
+              <button type="submit" id="contactSubmitBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+                Send Message
+              </button>
+            </form>
+          </div>
+        </div>
+      </section>
+    `;
+
+    document.getElementById("contactSupportForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("contactSubmitBtn");
+      const box = document.getElementById("contactFeedbackBox");
+      box.classList.add("hidden");
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+
+      try {
+        const res = await fetch("/.netlify/functions/contact-submit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: document.getElementById("contactName").value.trim(),
+            email: document.getElementById("contactEmail").value.trim(),
+            orderId: document.getElementById("contactOrderId").value.trim(),
+            message: document.getElementById("contactMessage").value.trim()
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.received) {
+          throw new Error(data.error || "Could not submit message right now.");
+        }
+        box.className = "rounded-lg p-3 text-xs font-ibm-plex-sans bg-green-50 text-green-800 border border-green-200";
+        box.textContent = `Support request received (Reference: ${data.ticketId}). We will reply to your email shortly.`;
+        box.classList.remove("hidden");
+        e.target.reset();
+      } catch (err) {
+        box.className = "rounded-lg p-3 text-xs font-ibm-plex-sans bg-red-50 text-red-700 border border-red-200";
+        box.textContent = err.message;
+        box.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Send Message";
+      }
+    });
   }
 
   function renderNotFound() {
@@ -2198,6 +2482,11 @@
   function renderRoute() {
     const url = new URL(window.location.href);
     const path = url.pathname.replace(/\/+$/, "") || "/";
+    const currentQuery = path === "/products" ? url.searchParams.get("q") || "" : "";
+    const desktopInput = document.getElementById("searchInput");
+    const mobileInput = document.getElementById("mobileSearchInput");
+    if (desktopInput && desktopInput.value !== currentQuery) desktopInput.value = currentQuery;
+    if (mobileInput && mobileInput.value !== currentQuery) mobileInput.value = currentQuery;
 
     if (path === "/") {
       renderHome();
@@ -2208,6 +2497,10 @@
       renderProductDetail(slug);
     } else if (path === "/cart") {
       renderCart();
+    } else if (path === "/wishlist") {
+      renderWishlist();
+    } else if (path === "/contact") {
+      renderContact();
     } else if (path === "/admin") {
       renderAdmin();
     } else if (policies[path.slice(1)]) {
@@ -2220,10 +2513,16 @@
   // --- Live Search Suggestions ---
   function setupSearch(inputEl, dropdownEl, listEl, viewAllEl, formEl) {
     function highlightMatch(text, term) {
-      if (!term) return escapeHtml(text);
+      const raw = String(text || "");
+      if (!term) return escapeHtml(raw);
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const regex = new RegExp(`(${escaped})`, "ig");
-      return escapeHtml(text).replace(regex, '<span class="search-highlight">$1</span>');
+      const parts = raw.split(regex);
+      return parts
+        .map((part, idx) =>
+          idx % 2 === 1 ? `<span class="search-highlight">${escapeHtml(part)}</span>` : escapeHtml(part)
+        )
+        .join("");
     }
 
     function updateSuggestions() {
@@ -2372,7 +2671,7 @@
     trackStatusBox.textContent = "Checking order status...";
     trackStatusBox.classList.remove("hidden");
 
-    const remoteOrder = await supabaseTrackOrder(orderId, contact).catch(() => null);
+    const remoteOrder = await supabaseTrackOrder(orderId, contact, trackMode).catch(() => null);
     if (remoteOrder) {
       trackStatusBox.className = "rounded-lg p-3.5 text-xs font-ibm-plex-sans bg-green-50 text-green-800 border border-green-200 space-y-1";
       trackStatusBox.innerHTML = `
@@ -2385,13 +2684,7 @@
 
     const orders = safeJsonParseLocal(localStorage.getItem(ORDERS_STORAGE_KEY), []);
     const found = Array.isArray(orders)
-      ? orders.find(
-          (o) =>
-            o &&
-            typeof o.id === "string" &&
-            o.id.toLowerCase() === orderId.toLowerCase() &&
-            ((typeof o.email === "string" && o.email.toLowerCase() === contact.toLowerCase()) || o.phone === contact)
-        )
+      ? orders.find((o) => o && typeof o.id === "string" && o.id.toLowerCase() === orderId.toLowerCase())
       : null;
 
     if (found) {
@@ -2404,8 +2697,29 @@
     trackStatusBox.classList.remove("hidden");
   });
 
-  // --- Link Interception ---
+  // --- Link, Quick-Add & Wishlist Interception ---
   document.addEventListener("click", (e) => {
+    const quickAddBtn = e.target.closest("[data-quick-add]");
+    if (quickAddBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      addToCart(quickAddBtn.dataset.quickAdd, 1);
+      return;
+    }
+
+    const wishBtn = e.target.closest("[data-wishlist-toggle]");
+    if (wishBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const slug = wishBtn.dataset.wishlistToggle;
+      const nowSaved = toggleWishlist(slug);
+      wishBtn.innerHTML = `<i class="${nowSaved ? "fas text-red-600" : "far"} fa-heart text-xs"></i>`;
+      if (window.location.pathname.replace(/\/+$/, "") === "/wishlist") {
+        renderWishlist();
+      }
+      return;
+    }
+
     const link = e.target.closest("a[data-link]");
     if (!link) return;
     const href = link.getAttribute("href");
@@ -2420,6 +2734,7 @@
   window.addEventListener("popstate", renderRoute);
 
   // --- Init ---
+  renderSharedNavigation();
   setupSearch(
     document.getElementById("searchInput"),
     document.getElementById("searchSuggestions"),
@@ -2437,5 +2752,6 @@
   );
 
   updateCartBadges();
+  updateWishlistBadges();
   renderRoute();
 })();
