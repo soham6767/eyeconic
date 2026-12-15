@@ -63,9 +63,9 @@ exports.handler = async (event) => {
     return jsonResponse(400, { error: customerResult.error }, requestOrigin);
   }
 
-  const orderCalc = computeServerOrder(body.items, body.couponCode);
+  const orderCalc = await computeServerOrder(body.items, body.couponCode);
   if (orderCalc.error) {
-    return jsonResponse(400, { error: orderCalc.error }, requestOrigin);
+    return jsonResponse(orderCalc.statusCode || 400, { error: orderCalc.error }, requestOrigin);
   }
 
   const { customer } = customerResult;
@@ -93,7 +93,8 @@ exports.handler = async (event) => {
           shipping_address: customer.address.slice(0, 220),
           subtotal: String(pricing.subtotal),
           discount_percent: String(pricing.discountPercent),
-          coupon_code: pricing.couponCode || ""
+          coupon_code: pricing.couponCode || "",
+          items_compact: items.map((it) => `${it.slug}:${it.qty}`).join(",").slice(0, 250)
         }
       })
     });

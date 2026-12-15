@@ -10,6 +10,7 @@ const {
   getOrderTokenSecret,
   verifyOrderToken,
   getSupabaseServerConfig,
+  decrementOrderStock,
   saveOrderIdempotently,
   sendServerOrderEmail
 } = require("./_security");
@@ -171,6 +172,9 @@ exports.handler = async (event) => {
     };
 
     const dbSave = await saveOrderIdempotently(orderPayload, razorpayPaymentId);
+    if (!dbSave.deduplicated) {
+      await decrementOrderStock(orderPayload.items);
+    }
     const emailResult = !dbSave.deduplicated
       ? await sendServerOrderEmail(orderPayload)
       : { sent: true };

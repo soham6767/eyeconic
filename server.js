@@ -49,7 +49,7 @@ const SECURITY_HEADERS = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.js https://checkout.razorpay.com https://api.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/swiper@11.2.10/; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob: https://cdn.xpress.site https://*.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://inolzqwmaewoqmocyynt.supabase.co https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self' https://api.razorpay.com https://checkout.razorpay.com; frame-ancestors 'none'"
+    "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.js https://checkout.razorpay.com https://api.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/swiper@11.2.10/; font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob: https://cdn.xpress.site https://*.razorpay.com https://inolzqwmaewoqmocyynt.supabase.co; frame-src https://api.razorpay.com https://checkout.razorpay.com; connect-src 'self' https://inolzqwmaewoqmocyynt.supabase.co https://api.razorpay.com https://lumberjack.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self' https://api.razorpay.com https://checkout.razorpay.com; frame-ancestors 'none'"
 };
 
 const BLOCKED_STATIC_PATHS = new Set([
@@ -69,7 +69,7 @@ function isBlockedStaticPath(urlPath) {
   const lower = urlPath.toLowerCase();
   if (BLOCKED_STATIC_PATHS.has(lower)) return true;
   if (lower.startsWith("/.env") || lower.startsWith("/.git")) return true;
-  if (lower.startsWith("/netlify/") || lower.startsWith("/tests/")) return true;
+  if (lower.startsWith("/netlify/") || lower.startsWith("/tests/") || lower.startsWith("/scripts/")) return true;
   if (lower.endsWith(".sql")) return true;
   return false;
 }
@@ -79,7 +79,8 @@ const LOCAL_FUNCTIONS = {
   "/.netlify/functions/razorpay-verify-payment": require("./netlify/functions/razorpay-verify-payment"),
   "/.netlify/functions/razorpay-webhook": require("./netlify/functions/razorpay-webhook"),
   "/.netlify/functions/track-order": require("./netlify/functions/track-order"),
-  "/.netlify/functions/contact-submit": require("./netlify/functions/contact-submit")
+  "/.netlify/functions/contact-submit": require("./netlify/functions/contact-submit"),
+  "/.netlify/functions/ticket-reply": require("./netlify/functions/ticket-reply")
 };
 
 function handleNetlifyFunctionLocal(req, res, fnModule) {

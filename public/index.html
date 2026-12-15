@@ -17,8 +17,8 @@
 
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" integrity="sha384-iw3OoTErCYJJB9mCa8LNS2hbsQ7M3C0EpIsO/H5+EGAkPGc6rk+V8i04oW/K5xq0" crossorigin="anonymous" referrerpolicy="no-referrer">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.css" integrity="sha384-gAPqlBuTCdtVcYt9ocMOYWrnBZ4XSL6q+4eXqwNycOr4iFczhNKtnYhF3NEXJM51" crossorigin="anonymous">
-  <link rel="stylesheet" href="/tailwind.css?v=7">
-  <link rel="stylesheet" href="/styles.css?v=7">
+  <link rel="stylesheet" href="/tailwind.css?v=8">
+  <link rel="stylesheet" href="/styles.css?v=8">
 </head>
 <body class="bg-background text-foreground min-h-screen flex flex-col">
 
@@ -170,7 +170,7 @@
 
       <!-- Desktop Secondary Nav Ribbon (Populated consistently from shared nav config) -->
       <div class="hidden lg:block bg-[#D7C6B4] border-b border-[#B09D8F]">
-        <div id="desktopSecondaryNav" class="max-w-[1600px] mx-auto px-12 flex items-center justify-center h-12 gap-2.5"></div>
+        <div id="desktopSecondaryNav" class="max-w-[1600px] mx-auto px-6 xl:px-12 flex items-center justify-center h-12 gap-1.5 xl:gap-2.5 overflow-x-auto"></div>
       </div>
     </header>
 
@@ -233,6 +233,7 @@
                   <ul class="space-y-2.5 text-[13px] lg:text-[14px] font-ibm-plex-sans text-[#D7C6B4]">
                     <li><a href="/about" data-link class="hover:text-[#EEE2D4] transition-colors">About Eyeconic</a></li>
                     <li><a href="/contact" data-link class="hover:text-[#EEE2D4] transition-colors">Contact &amp; Support</a></li>
+                    <li><a href="/admin?tab=ticket" data-link class="hover:text-[#EEE2D4] transition-colors">Raise a Query Ticket</a></li>
                     <li><a href="/faq" data-link class="hover:text-[#EEE2D4] transition-colors">FAQs</a></li>
                     <li><a href="/wishlist" data-link class="hover:text-[#EEE2D4] transition-colors">Saved Wishlist</a></li>
                     <li><button type="button" data-track-order-open class="hover:text-[#EEE2D4] transition-colors cursor-pointer text-left">Track Order</button></li>
@@ -260,7 +261,7 @@
   <div class="py-6 pb-10 sm:pb-6 w-full bg-[#261215] text-[#EEE2D4]">
     <div class="max-w-[1600px] mx-auto px-6 lg:px-12 flex flex-wrap items-center justify-between gap-2">
       <p class="text-[13px] font-ibm-plex-sans font-normal text-[#D7C6B4]">© 2026 Eyeconic. All Rights Reserved.</p>
-      <p class="text-[12px] font-ibm-plex-sans text-[#D7C6B4]/80">Need help? <a href="/contact" data-link class="underline hover:text-[#EEE2D4]">Contact Support</a></p>
+      <p class="text-[12px] font-ibm-plex-sans text-[#D7C6B4]/80">Need help? <a href="/admin?tab=ticket" data-link class="underline hover:text-[#EEE2D4]">Contact Us / Raise Ticket</a></p>
     </div>
   </div>
 
@@ -381,7 +382,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.js" integrity="sha384-2UI1PfnXFjVMQ7/ZDEF70CR943oH3v6uZrFQGGqJYlvhh4g6z6uVktxYbOlAczav" crossorigin="anonymous"></script>
   <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
-  <script src="/data.js?v=7"></script>
-  <script src="/app.js?v=7"></script>
+  <script src="/data.js?v=8"></script>
+  <script src="/app.js?v=8"></script>
 </body>
 </html>

@@ -1,16 +1,64 @@
 (() => {
-  const { categories, mensCollectionCategory, mensSubcategories = [], products, policies, navItems = [], bundleVibes = [] } = window.EYECONIC_DATA;
+  const DATA = window.EYECONIC_DATA || {};
+  const {
+    coreCategories = [],
+    extraCollections = [],
+    themes: STORE_THEMES = [
+      "Minimalist",
+      "Aesthetic",
+      "Traditional",
+      "Gold",
+      "Silver",
+      "Goth",
+      "Everyday",
+      "Luxury",
+      "Trending",
+      "Y2K",
+      "Party"
+    ],
+    categories = [],
+    mensCollectionCategory,
+    womensCollectionCategory,
+    mensSubcategories = [],
+    policies = {},
+    navItems = [],
+    bundleVibes = []
+  } = DATA;
+
   const CART_STORAGE_KEY = "eyeconic_cart_v1";
   const WISHLIST_STORAGE_KEY = "eyeconic_wishlist_v1";
   const ORDERS_STORAGE_KEY = "eyeconic_orders_v1";
   const COUPON_STORAGE_KEY = "eyeconic_coupon_v1";
   const ADMIN_SESSION_STORAGE_KEY = "eyeconic_admin_session_v1";
+
   const SUPABASE_URL = "https://inolzqwmaewoqmocyynt.supabase.co";
   const SUPABASE_KEY = "sb_publishable_J5416kZxGoNm542sBRSBzw_u9yHXa7f";
+  const PRODUCT_IMAGES_BUCKET = "product-images";
+  const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+  const ALLOWED_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+  const CORE_CATEGORY_SLUGS = new Set(["rings", "necklace", "pendant", "charms", "ear-rings", "bracelets"]);
+  const CATEGORY_ALIAS_MAP = {
+    necklaces: "necklace",
+    pendants: "pendant",
+    earrings: "ear-rings",
+    "bracelets-1": "bracelets"
+  };
+
+  const CATEGORY_SYNERGY_PAIRS = {
+    necklace: new Set(["pendant", "ear-rings"]),
+    pendant: new Set(["necklace", "charms"]),
+    "ear-rings": new Set(["necklace"]),
+    rings: new Set(["bracelets"]),
+    bracelets: new Set(["rings", "charms"]),
+    charms: new Set(["bracelets", "pendant"])
+  };
+
   const STORE_COUPONS = [
     { code: "EYE10", minExclusive: 499, discountPercent: 10, label: "10% OFF on orders above ₹499" },
     { code: "EYE15", minExclusive: 799, discountPercent: 15, label: "15% OFF on orders above ₹799" }
   ];
+
   const BESTSELLERS_SLUGS = [
     "star-promise-necklace",
     "red-stone-promise-ring",
@@ -26,12 +74,68 @@
     "angel-heart-y2k-pendant"
   ];
 
+  const EXTRA_COLLECTION_OPTIONS = [
+    { slug: "bestsellers", label: "Best Selling" },
+    { slug: "under-99", label: "Under ₹99" },
+    { slug: "tulip-bracelets", label: "Tulip Bracelets" },
+    { slug: "anklets", label: "Anklets" },
+    { slug: "bangles", label: "Bangles" },
+    { slug: "hair-accessories", label: "Hair Accessories" },
+    { slug: "gift-box", label: "Gift Box" },
+    { slug: "jewellery-box", label: "Jewellery Box" },
+    { slug: "nose-ring", label: "Nose Ring" },
+    { slug: "waist-chain", label: "Waist Chain" },
+    { slug: "bag-charm-keychain", label: "Bag Charm & Keychain" },
+    { slug: "arm-cuff", label: "Arm Cuff" },
+    { slug: "customised-hampers", label: "Customised Hampers" }
+  ];
+
+  const TICKET_ISSUE_CATEGORIES = [
+    "Order & Delivery",
+    "Return / Unboxing Video",
+    "Sizing / Quality",
+    "Payment",
+    "General Query"
+  ];
+
+  const ORDER_STATUS_OPTIONS = [
+    "Order Confirmed — Preparing for Dispatch (2–3 working days)",
+    "Payment Verified (Razorpay) — Preparing for Dispatch (2–3 working days)",
+    "Packed — Ready for India Post Pickup",
+    "Shipped via India Post",
+    "Delivered",
+    "Cancelled"
+  ];
+
   const appMain = document.getElementById("app-main");
   let categoriesSwiper = null;
 
+  let catalogProducts = [];
+  let catalogLoaded = false;
+  let catalogLoadPromise = null;
+
+  const adminState = {
+    activeTab: "inventory",
+    products: [],
+    orders: [],
+    tickets: [],
+    selectedTicketId: null,
+    invSearch: "",
+    invCategory: "all",
+    invAudience: "all",
+    invTheme: "all",
+    invStockFilter: "all",
+    orderSearch: "",
+    orderStatusFilter: "all",
+    ticketSearch: "",
+    ticketStatusFilter: "all",
+    recPreviewSlug: "",
+    modalProduct: null
+  };
+
   // --- Helpers ---
   function escapeHtml(str) {
-    return String(str)
+    return String(str ?? "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
@@ -57,6 +161,20 @@
     return String(phone || "").replace(/[^0-9+\-\s()]/g, "").slice(0, 25);
   }
 
+  function sanitizeImageUrl(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return "/assets/eyeconic-logo.jpg";
+    if (raw.startsWith("/")) return raw;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === "https:") return parsed.href;
+      if (parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
+        return parsed.href;
+      }
+    } catch {}
+    return "/assets/eyeconic-logo.jpg";
+  }
+
   function isValidUuid(val) {
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || "").trim());
   }
@@ -74,9 +192,303 @@
   }
 
   function formatINR(num) {
-    return Number(num).toFixed(2);
+    return Number(num || 0).toFixed(2);
   }
 
+  function slugifyName(name) {
+    return String(name || "")
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 100);
+  }
+
+  function normalizeCategorySlug(slug) {
+    const clean = String(slug || "").trim().toLowerCase();
+    return CATEGORY_ALIAS_MAP[clean] || clean;
+  }
+
+  function normalizeAudience(aud) {
+    const clean = String(aud || "").trim().toLowerCase();
+    if (clean === "men" || clean === "women" || clean === "unisex") return clean;
+    return "women";
+  }
+
+  function getCoreCategoryName(slug) {
+    const norm = normalizeCategorySlug(slug);
+    const found = coreCategories.find((c) => c.slug === norm);
+    return found ? found.name : norm;
+  }
+
+  function getAudienceLabel(aud) {
+    if (aud === "men") return "Men";
+    if (aud === "women") return "Women";
+    return "Unisex";
+  }
+
+  function normalizeProductRow(raw, idx = 0) {
+    const name = String(raw.name || "").trim();
+    const lower = name.toLowerCase();
+    const rawPrimary = normalizeCategorySlug(raw.primary_category || raw.primaryCategory || "charms");
+    const primaryCategory = CORE_CATEGORY_SLUGS.has(rawPrimary) ? rawPrimary : "charms";
+    const extraCategories = Array.isArray(raw.extra_categories)
+      ? raw.extra_categories.map((c) => String(c || "").trim().toLowerCase()).filter(Boolean)
+      : Array.isArray(raw.extraCategories)
+        ? raw.extraCategories.map((c) => String(c || "").trim().toLowerCase()).filter(Boolean)
+        : [];
+    const audience = normalizeAudience(raw.audience || "women");
+    const themes = Array.isArray(raw.themes)
+      ? raw.themes.map((t) => String(t || "").trim()).filter(Boolean)
+      : [];
+
+    const price = Math.max(0, Number(raw.price || 0));
+    const rawOrig = raw.original_price != null ? raw.original_price : raw.originalPrice;
+    const originalPrice = rawOrig != null && Number(rawOrig) > price ? Number(rawOrig) : null;
+    const discountPercent = originalPrice && originalPrice > price ? Math.round(((originalPrice - price) / originalPrice) * 100) : 0;
+
+    const stock = Math.max(0, Math.floor(Number(raw.stock ?? raw.qty ?? 0)));
+    const rawImgs = Array.isArray(raw.images) && raw.images.length > 0
+      ? raw.images
+      : raw.image
+        ? [raw.image]
+        : [];
+    const images = rawImgs.map(sanitizeImageUrl).filter(Boolean);
+    if (images.length === 0) images.push("/assets/eyeconic-logo.jpg");
+
+    const categoriesSet = new Set([primaryCategory, ...extraCategories]);
+    if (price > 0 && price <= 99) categoriesSet.add("under-99");
+
+    const derivedMaterial = lower.includes("stainless")
+      ? "316L Anti-Tarnish Stainless Steel"
+      : categoriesSet.has("jewellery-box") || categoriesSet.has("gift-box")
+        ? "Structured Faux-Leather & Velvet Lining"
+        : categoriesSet.has("hair-accessories")
+          ? "Durable Acrylic / Soft Satin Blend"
+          : "Skin-Friendly Alloy & Anti-Tarnish Finish";
+
+    const sizeMatch = name.match(/size\s*:?\s*(\d+)/i);
+    const derivedSizing = sizeMatch
+      ? `Standard Size ${sizeMatch[1]}`
+      : lower.includes("non adjustable") || lower.includes("non-adjustable")
+        ? "Fixed Non-Adjustable Fit"
+        : lower.includes("adjustable") || primaryCategory === "rings" || primaryCategory === "bracelets"
+          ? "Adjustable Free Size (Comfort Fit)"
+          : primaryCategory === "necklace"
+            ? "Standard Everyday Chain Length (~45 cm)"
+            : "Standard Everyday Fit";
+
+    const description = String(raw.description || "").trim() ||
+      `${name} crafted for effortless daily wear and gifting. Lightweight, photogenic finish designed to pair seamlessly with casual or festive outfits.`;
+    const careNote = String(raw.care_note || raw.careNote || "").trim() ||
+      "Keep dry after wear, avoid direct spray of perfumes/sanitizers, and store in an airtight zip pouch or Eyeconic ring organiser box.";
+
+    return {
+      id: raw.id || raw.slug,
+      slug: String(raw.slug || "").trim(),
+      name,
+      description,
+      price,
+      originalPrice,
+      discountPercent,
+      stock,
+      qty: stock,
+      inStock: stock > 0,
+      primaryCategory,
+      extraCategories,
+      categories: Array.from(categoriesSet),
+      audience,
+      themes,
+      images,
+      image: images[0],
+      isActive: raw.is_active !== false && raw.isActive !== false,
+      isNew: Boolean(raw.is_new ?? raw.isNew),
+      isOnSale: Boolean(originalPrice && originalPrice > price),
+      material: String(raw.material || "").trim() || derivedMaterial,
+      sizing: String(raw.sizing || "").trim() || derivedSizing,
+      careNote,
+      createdAt: raw.created_at || null,
+      orderIndex: idx
+    };
+  }
+
+  async function fetchLiveCatalog(force = false) {
+    if (catalogLoadPromise && !force) return catalogLoadPromise;
+
+    catalogLoadPromise = (async () => {
+      try {
+        const res = await fetch(
+          `${SUPABASE_URL}/rest/v1/products?is_active=eq.true&select=*&order=created_at.desc`,
+          {
+            headers: {
+              apikey: SUPABASE_KEY,
+              Authorization: `Bearer ${SUPABASE_KEY}`
+            }
+          }
+        );
+        if (res.ok) {
+          const rows = await res.json().catch(() => null);
+          if (Array.isArray(rows)) {
+            catalogProducts = rows.map((row, i) => normalizeProductRow(row, i));
+            catalogLoaded = true;
+            updateCartBadges();
+            updateWishlistBadges();
+            return catalogProducts;
+          }
+        }
+      } catch {}
+
+      if (!catalogLoaded) {
+        const fallback = Array.isArray(DATA.products) ? DATA.products : [];
+        catalogProducts = fallback.map((row, i) => normalizeProductRow(row, i));
+        catalogLoaded = true;
+        updateCartBadges();
+        updateWishlistBadges();
+      }
+      return catalogProducts;
+    })();
+
+    return catalogLoadPromise;
+  }
+
+  async function ensureCatalogLoaded() {
+    if (catalogLoaded) return catalogProducts;
+    return fetchLiveCatalog(false);
+  }
+
+  function getCatalogProducts() {
+    return catalogProducts;
+  }
+
+  function getProductBySlug(slug) {
+    return catalogProducts.find((p) => p.slug === slug) || null;
+  }
+
+  function matchesAudience(product, audienceFilter) {
+    if (!audienceFilter || audienceFilter === "all") return true;
+    if (audienceFilter === "men") return product.audience === "men" || product.audience === "unisex";
+    if (audienceFilter === "women") return product.audience === "women" || product.audience === "unisex";
+    if (audienceFilter === "unisex") return product.audience === "unisex";
+    return true;
+  }
+
+  // --- Theme & Audience Recommendation Engine ---
+  function scoreRecommendation(current, candidate) {
+    if (!current || !candidate) return { eligible: false, score: -1, reasons: ["Missing product"], matchedThemes: [] };
+    if (candidate.slug === current.slug) return { eligible: false, score: -1, reasons: ["Current item"], matchedThemes: [] };
+    if (candidate.isActive === false) return { eligible: false, score: -1, reasons: ["Inactive listing"], matchedThemes: [] };
+    if (candidate.stock <= 0 || !candidate.inStock) return { eligible: false, score: -1, reasons: ["Out of stock"], matchedThemes: [] };
+
+    // Audience Gate
+    if (current.audience === "men" && candidate.audience === "women") {
+      return { eligible: false, score: -1, reasons: ["Excluded: Women-only item on Men's product"], matchedThemes: [] };
+    }
+    if (current.audience === "women" && candidate.audience === "men") {
+      return { eligible: false, score: -1, reasons: ["Excluded: Men-only item on Women's product"], matchedThemes: [] };
+    }
+
+    let score = 0;
+    const reasons = [];
+
+    // Audience score (+25 exact, +20 compatible unisex/cross-fit)
+    const audPts = candidate.audience === current.audience ? 25 : 20;
+    score += audPts;
+    reasons.push(`Audience (${getAudienceLabel(candidate.audience)}) +${audPts}`);
+
+    // Shared Theme Tags (+30 per match)
+    const currentThemesMap = new Map(
+      (current.themes || []).map((t) => [String(t).trim().toLowerCase(), String(t).trim()])
+    );
+    const matchedThemes = [];
+    (candidate.themes || []).forEach((t) => {
+      const key = String(t).trim().toLowerCase();
+      if (currentThemesMap.has(key) && !matchedThemes.some((m) => m.toLowerCase() === key)) {
+        matchedThemes.push(currentThemesMap.get(key));
+      }
+    });
+    if (matchedThemes.length > 0) {
+      const themePts = matchedThemes.length * 30;
+      score += themePts;
+      reasons.push(`Themes: ${matchedThemes.join(", ")} (+${themePts})`);
+    }
+
+    // Category Synergy (+15 same, +12 natural cross-sell pair)
+    if (candidate.primaryCategory === current.primaryCategory) {
+      score += 15;
+      reasons.push(`Same Category (${getCoreCategoryName(candidate.primaryCategory)}) +15`);
+    } else if (
+      CATEGORY_SYNERGY_PAIRS[current.primaryCategory] &&
+      CATEGORY_SYNERGY_PAIRS[current.primaryCategory].has(candidate.primaryCategory)
+    ) {
+      score += 12;
+      reasons.push(`Cross-Sell Pair (${getCoreCategoryName(current.primaryCategory)} ↔ ${getCoreCategoryName(candidate.primaryCategory)}) +12`);
+    }
+
+    // Price Tier (+10 if within ±40% of opened product price)
+    if (current.price > 0 && Math.abs(candidate.price - current.price) <= current.price * 0.4) {
+      score += 10;
+      reasons.push("Price Tier ±40% (+10)");
+    }
+
+    return { eligible: true, score, reasons, matchedThemes };
+  }
+
+  function getRecommendedProducts(currentProduct, limit = 4, sourcePool = catalogProducts) {
+    if (!currentProduct) return [];
+    const scored = sourcePool
+      .map((candidate) => {
+        const evalRes = scoreRecommendation(currentProduct, candidate);
+        return { product: candidate, ...evalRes };
+      })
+      .filter((entry) => entry.eligible);
+
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.matchedThemes.length !== a.matchedThemes.length) return b.matchedThemes.length - a.matchedThemes.length;
+      if (b.product.stock !== a.product.stock) return b.product.stock - a.product.stock;
+      return a.product.orderIndex - b.product.orderIndex;
+    });
+
+    return scored.slice(0, limit);
+  }
+
+  function getCartRecommendedProducts(cartItems, limit = 4) {
+    const cartSlugs = new Set(cartItems.map((c) => c.product.slug));
+    const anchors = cartItems.map((c) => c.product);
+    if (anchors.length === 0) return [];
+
+    const scoredMap = new Map();
+    catalogProducts.forEach((candidate) => {
+      if (cartSlugs.has(candidate.slug) || candidate.stock <= 0 || !candidate.inStock || !candidate.isActive) return;
+
+      let bestEval = null;
+      let totalScore = 0;
+      let eligibleCount = 0;
+
+      for (const anchor of anchors) {
+        const res = scoreRecommendation(anchor, candidate);
+        if (!res.eligible) return; // Keep compatible with all cart items' audience gate
+        eligibleCount += 1;
+        totalScore += res.score;
+        if (!bestEval || res.score > bestEval.score) bestEval = res;
+      }
+
+      if (eligibleCount > 0 && bestEval) {
+        scoredMap.set(candidate.slug, {
+          product: candidate,
+          score: totalScore / eligibleCount,
+          matchedThemes: bestEval.matchedThemes
+        });
+      }
+    });
+
+    return Array.from(scoredMap.values())
+      .sort((a, b) => b.score - a.score || b.product.stock - a.product.stock)
+      .slice(0, limit)
+      .map((entry) => entry.product);
+  }
+
+  // --- Coupon & Discount Pricing ---
   function loadAppliedCoupon() {
     return (localStorage.getItem(COUPON_STORAGE_KEY) || "").trim().toUpperCase();
   }
@@ -137,9 +549,7 @@
   async function supabaseTrackOrder(orderId, contact, mode = "email") {
     const res = await fetch("/.netlify/functions/track-order", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ orderId, contact, mode })
     });
     if (!res.ok) return null;
@@ -154,7 +564,8 @@
       if (raw && typeof raw.access_token === "string") {
         const claims = parseJwtPayload(raw.access_token);
         const isNotExpired = claims && typeof claims.exp === "number" && claims.exp * 1000 > Date.now() + 10000;
-        if (isNotExpired) {
+        const isAdmin = claims && claims.app_metadata && claims.app_metadata.role === "admin";
+        if (isNotExpired && isAdmin) {
           return raw;
         }
       }
@@ -180,7 +591,8 @@
       ADMIN_SESSION_STORAGE_KEY,
       JSON.stringify({
         access_token: session.access_token,
-        expires_at: expiresAt
+        expires_at: expiresAt,
+        email: (claims && claims.email) || ""
       })
     );
   }
@@ -197,6 +609,11 @@
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error_description || data.msg || data.message || "Invalid email or password");
+    }
+    const claims = parseJwtPayload(data.access_token);
+    if (!claims || !claims.app_metadata || claims.app_metadata.role !== "admin") {
+      await supabaseAdminSignOut(data.access_token);
+      throw new Error("Signed in, but this account does not have admin role permissions.");
     }
     saveAdminSession(data);
     return data;
@@ -216,80 +633,231 @@
     } catch {}
   }
 
-  async function supabaseAdminFetchOrders(accessToken) {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?select=*&order=created_at.desc`, {
-      headers: {
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${accessToken}`
-      }
-    });
+  function adminHeaders(accessToken, extra = {}) {
+    return {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${accessToken}`,
+      ...extra
+    };
+  }
+
+  async function handleAdminResponse(res, fallbackMsg) {
     if (res.status === 401) {
       saveAdminSession(null);
       throw new Error("Session expired. Please sign in again.");
     }
-    const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.message || "Could not load orders");
+      let msg = `${fallbackMsg} (${res.status})`;
+      try {
+        const err = await res.json();
+        if (err && (err.message || err.error)) msg = err.message || err.error;
+      } catch {}
+      throw new Error(msg);
     }
+    return true;
+  }
+
+  async function supabaseAdminFetchOrders(accessToken) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?select=*&order=created_at.desc`, {
+      headers: adminHeaders(accessToken)
+    });
+    await handleAdminResponse(res, "Could not load orders");
+    const data = await res.json().catch(() => []);
     return Array.isArray(data) ? data : [];
   }
 
   async function supabaseAdminUpdateOrder(accessToken, rowId, patch) {
-    if (!isValidUuid(rowId)) {
-      throw new Error("Invalid order identifier");
-    }
+    if (!isValidUuid(rowId)) throw new Error("Invalid order identifier");
     const allowedPatch = {
       status: String(patch.status || "").trim().slice(0, 140),
-      tracking_note: String(patch.tracking_note || "").trim().slice(0, 200)
+      tracking_id: String(patch.tracking_id || "").trim().slice(0, 80) || null,
+      tracking_note: String(patch.tracking_note || "").trim().slice(0, 200) || null
     };
     const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(rowId)}`, {
       method: "PATCH",
-      headers: {
+      headers: adminHeaders(accessToken, {
         "Content-Type": "application/json",
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${accessToken}`,
         Prefer: "return=minimal"
-      },
+      }),
       body: JSON.stringify(allowedPatch)
     });
-    if (!res.ok) {
-      let msg = `Update failed (${res.status})`;
-      try {
-        const err = await res.json();
-        if (err && err.message) msg = err.message;
-      } catch {}
-      throw new Error(msg);
-    }
+    await handleAdminResponse(res, "Update failed");
     return true;
   }
 
   async function supabaseAdminDeleteOrder(accessToken, rowId) {
-    if (!isValidUuid(rowId)) {
-      throw new Error("Invalid order identifier");
-    }
+    if (!isValidUuid(rowId)) throw new Error("Invalid order identifier");
     const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(rowId)}`, {
       method: "DELETE",
+      headers: adminHeaders(accessToken, { Prefer: "return=minimal" })
+    });
+    await handleAdminResponse(res, "Delete failed");
+    return true;
+  }
+
+  async function supabaseAdminFetchProducts(accessToken) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/products?select=*&order=created_at.desc`, {
+      headers: adminHeaders(accessToken)
+    });
+    await handleAdminResponse(res, "Could not load products");
+    const data = await res.json().catch(() => []);
+    return Array.isArray(data) ? data.map((row, idx) => normalizeProductRow(row, idx)) : [];
+  }
+
+  async function supabaseAdminSaveProduct(accessToken, payload, existingId = null) {
+    const isEdit = Boolean(existingId);
+    if (isEdit && !isValidUuid(existingId)) {
+      throw new Error("Invalid product identifier");
+    }
+    const cleanPayload = {
+      ...payload,
+      updated_at: new Date().toISOString()
+    };
+    const url = isEdit
+      ? `${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(existingId)}`
+      : `${SUPABASE_URL}/rest/v1/products`;
+
+    const res = await fetch(url, {
+      method: isEdit ? "PATCH" : "POST",
+      headers: adminHeaders(accessToken, {
+        "Content-Type": "application/json",
+        Prefer: "return=representation"
+      }),
+      body: JSON.stringify(cleanPayload)
+    });
+    await handleAdminResponse(res, isEdit ? "Failed to update product" : "Failed to create product");
+    const rows = await res.json().catch(() => []);
+    return Array.isArray(rows) && rows[0] ? normalizeProductRow(rows[0], 0) : null;
+  }
+
+  async function supabaseAdminPatchProduct(accessToken, rowId, patch) {
+    if (!isValidUuid(rowId)) throw new Error("Invalid product identifier");
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(rowId)}`, {
+      method: "PATCH",
+      headers: adminHeaders(accessToken, {
+        "Content-Type": "application/json",
+        Prefer: "return=minimal"
+      }),
+      body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() })
+    });
+    await handleAdminResponse(res, "Product update failed");
+    return true;
+  }
+
+  function extractStorageObjectPath(publicUrl) {
+    const prefix = `${SUPABASE_URL}/storage/v1/object/public/${PRODUCT_IMAGES_BUCKET}/`;
+    if (!String(publicUrl || "").startsWith(prefix)) return null;
+    return decodeURIComponent(String(publicUrl).slice(prefix.length).split("?")[0]);
+  }
+
+  async function supabaseAdminUploadProductImage(accessToken, file, slugHint = "item") {
+    if (!file || !ALLOWED_IMAGE_MIME.has(file.type)) {
+      throw new Error(`${file ? file.name : "File"}: Only JPG, PNG, or WebP images are allowed.`);
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      throw new Error(`${file.name}: Exceeds 2 MB limit.`);
+    }
+    const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+    const safeSlug = slugifyName(slugHint) || "product";
+    const rand = Math.random().toString(36).slice(2, 8);
+    const objectPath = `${safeSlug}/${Date.now()}-${rand}.${ext}`;
+
+    const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${PRODUCT_IMAGES_BUCKET}/${objectPath}`, {
+      method: "POST",
       headers: {
         apikey: SUPABASE_KEY,
         Authorization: `Bearer ${accessToken}`,
-        Prefer: "return=minimal"
-      }
+        "Content-Type": file.type,
+        "x-upsert": "true"
+      },
+      body: file
     });
-    if (!res.ok) {
-      let msg = `Delete failed (${res.status})`;
-      try {
-        const err = await res.json();
-        if (err && err.message) msg = err.message;
-      } catch {}
-      throw new Error(msg);
+    await handleAdminResponse(res, `Upload failed for ${file.name}`);
+    return `${SUPABASE_URL}/storage/v1/object/public/${PRODUCT_IMAGES_BUCKET}/${objectPath}`;
+  }
+
+  async function supabaseAdminDeleteStorageImage(accessToken, publicUrl) {
+    const objectPath = extractStorageObjectPath(publicUrl);
+    if (!objectPath) return false;
+    try {
+      const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${PRODUCT_IMAGES_BUCKET}/${objectPath}`, {
+        method: "DELETE",
+        headers: adminHeaders(accessToken)
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async function supabaseAdminDeleteProduct(accessToken, product) {
+    if (!product || !isValidUuid(product.id)) throw new Error("Invalid product identifier");
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(product.id)}`, {
+      method: "DELETE",
+      headers: adminHeaders(accessToken, { Prefer: "return=minimal" })
+    });
+    await handleAdminResponse(res, "Failed to delete product");
+    for (const imgUrl of product.images || []) {
+      await supabaseAdminDeleteStorageImage(accessToken, imgUrl);
     }
     return true;
   }
 
+  async function supabaseAdminFetchTickets(accessToken) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/support_tickets?select=*&order=updated_at.desc`, {
+      headers: adminHeaders(accessToken)
+    });
+    await handleAdminResponse(res, "Could not load support tickets");
+    const data = await res.json().catch(() => []);
+    return Array.isArray(data) ? data : [];
+  }
+
+  async function supabaseAdminUpdateTicketStatus(accessToken, rowId, status) {
+    if (!isValidUuid(rowId)) throw new Error("Invalid ticket identifier");
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/support_tickets?id=eq.${encodeURIComponent(rowId)}`, {
+      method: "PATCH",
+      headers: adminHeaders(accessToken, {
+        "Content-Type": "application/json",
+        Prefer: "return=minimal"
+      }),
+      body: JSON.stringify({ status, updated_at: new Date().toISOString() })
+    });
+    await handleAdminResponse(res, "Could not update ticket status");
+    return true;
+  }
+
+  async function supabaseAdminSendTicketReply(accessToken, ticketId, replyMessage, status) {
+    const res = await fetch("/.netlify/functions/ticket-reply", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({
+        id: isValidUuid(ticketId) ? ticketId : undefined,
+        ticketId: !isValidUuid(ticketId) ? ticketId : undefined,
+        replyMessage,
+        status
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      saveAdminSession(null);
+      throw new Error("Session expired. Please sign in again.");
+    }
+    if (!res.ok || !data.sent) {
+      throw new Error(data.error || "Could not send reply");
+    }
+    return data;
+  }
+
+  // --- Wishlist Storage ---
   function loadWishlist() {
     const parsed = safeJsonParseLocal(localStorage.getItem(WISHLIST_STORAGE_KEY), []);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((slug) => typeof slug === "string" && getProductBySlug(slug));
+    const slugs = parsed.filter((slug) => typeof slug === "string" && slug.trim().length > 0);
+    if (!catalogLoaded) return slugs;
+    return slugs.filter((slug) => getProductBySlug(slug));
   }
 
   function saveWishlist(list) {
@@ -324,6 +892,7 @@
     });
   }
 
+  // --- Shared Navigation & Category Lookup ---
   function renderSharedNavigation() {
     const desktopNav = document.getElementById("desktopSecondaryNav");
     const mobileNav = document.getElementById("mobileDrawerNav");
@@ -333,7 +902,7 @@
       desktopNav.innerHTML = navItems
         .map(
           (item) => `
-            <a href="${escapeHtml(item.href)}" data-link data-nav-key="${escapeHtml(item.key)}" class="relative px-3.5 py-1.5 rounded-full text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all whitespace-nowrap">
+            <a href="${escapeHtml(item.href)}" data-link data-nav-key="${escapeHtml(item.key)}" class="relative px-3 py-1.5 rounded-full text-[12.5px] xl:text-[13px] font-ibm-plex-sans tracking-wide text-[#471D1F] hover:text-[#32191D] hover:bg-[#EEE2D4]/75 transition-all whitespace-nowrap shrink-0">
               <span>${escapeHtml(item.label)}</span>
             </a>
           `
@@ -356,13 +925,13 @@
     }
 
     if (footerCats) {
-      const footerSlugs = ["rings", "necklaces", "bracelets", "earrings", "jewellery-box", "under-99"];
       const items = [
-        ...footerSlugs.map((slug) => getCategoryBySlug(slug)).filter(Boolean).map((c) => ({
+        ...coreCategories.map((c) => ({
           label: c.name,
           href: `/products?category=${encodeURIComponent(c.slug)}`
         })),
-        { label: "Men's Collection", href: "/products?category=mens-accessories" }
+        { label: "Women's Collection", href: "/products?audience=women" },
+        { label: "Men's Collection", href: "/products?audience=men" }
       ];
       footerCats.innerHTML = items
         .map((it) => `<li><a href="${escapeHtml(it.href)}" data-link class="hover:text-[#EEE2D4] transition-colors">${escapeHtml(it.label)}</a></li>`)
@@ -371,32 +940,23 @@
   }
 
   function getCategoryBySlug(slug) {
-    if (slug === "bestsellers") {
-      const heroProd = getProductBySlug("star-promise-necklace") || products[0];
-      return {
-        slug: "bestsellers",
-        name: "Best Selling",
-        subtitle: "Customer-favorite rings, necklaces, bracelets & men's picks from Eyeconic",
-        image: heroProd ? heroProd.image : ""
-      };
-    }
-    if (mensCollectionCategory && slug === mensCollectionCategory.slug) {
-      return mensCollectionCategory;
-    }
-    const mensSub = mensSubcategories.find((c) => c.slug === slug);
-    if (mensSub) {
-      return mensSub;
-    }
-    return categories.find((c) => c.slug === slug) || null;
-  }
-
-  function getProductBySlug(slug) {
-    return products.find((p) => p.slug === slug) || null;
+    const clean = normalizeCategorySlug(slug);
+    if (!clean) return null;
+    if (mensCollectionCategory && clean === mensCollectionCategory.slug) return mensCollectionCategory;
+    if (womensCollectionCategory && clean === womensCollectionCategory.slug) return womensCollectionCategory;
+    const mensSub = mensSubcategories.find((c) => c.slug === clean);
+    if (mensSub) return mensSub;
+    const core = coreCategories.find((c) => c.slug === clean);
+    if (core) return core;
+    const extra = extraCollections.find((c) => c.slug === clean);
+    if (extra) return extra;
+    return categories.find((c) => c.slug === clean) || null;
   }
 
   function showToast(msg) {
     const toast = document.getElementById("toastNotice");
     const toastMsg = document.getElementById("toastMessage");
+    if (!toast || !toastMsg) return;
     toastMsg.textContent = msg;
     toast.classList.remove("hidden");
     clearTimeout(toast._timer);
@@ -412,11 +972,15 @@
     const cleaned = [];
     for (const item of parsed) {
       if (!item || typeof item.slug !== "string") continue;
-      const product = getProductBySlug(item.slug);
-      if (!product || !product.inStock) continue;
       const qtyNum = Math.floor(Number(item.qty));
       if (!Number.isFinite(qtyNum) || qtyNum < 1) continue;
-      const maxQty = Math.max(1, product.qty || 10);
+      if (!catalogLoaded) {
+        cleaned.push({ slug: item.slug, qty: qtyNum });
+        continue;
+      }
+      const product = getProductBySlug(item.slug);
+      if (!product || !product.inStock) continue;
+      const maxQty = Math.max(1, product.stock || 1);
       cleaned.push({ slug: product.slug, qty: Math.min(maxQty, qtyNum) });
     }
     return cleaned;
@@ -449,7 +1013,7 @@
     if (!product || !product.inStock || !Number.isFinite(addQty) || addQty < 1) return;
     const cart = loadCart();
     const existing = cart.find((item) => item.slug === slug);
-    const maxQty = Math.max(1, product.qty || 10);
+    const maxQty = Math.max(1, product.stock || 1);
     if (existing) {
       existing.qty = Math.min(maxQty, existing.qty + addQty);
     } else {
@@ -466,7 +1030,7 @@
     if (!Number.isFinite(nextQty) || nextQty <= 0) {
       cart = cart.filter((i) => i.slug !== slug);
     } else {
-      const maxQty = product ? Math.max(1, product.qty || 10) : 10;
+      const maxQty = product ? Math.max(1, product.stock || 1) : 10;
       cart = cart.map((i) => (i.slug === slug ? { ...i, qty: Math.min(maxQty, nextQty) } : i));
     }
     saveCart(cart);
@@ -491,11 +1055,11 @@
   function setActiveNav(key) {
     document.querySelectorAll("[data-nav-key]").forEach((el) => {
       if (el.dataset.navKey === key) {
-        el.classList.remove("text-[#471D1F]", "hover:bg-[#EEE2D4]/70");
+        el.classList.remove("text-[#471D1F]", "hover:bg-[#EEE2D4]/75");
         el.classList.add("font-semibold", "bg-[#471D1F]", "text-[#EEE2D4]", "shadow-sm");
       } else {
         el.classList.remove("font-semibold", "bg-[#471D1F]", "text-[#EEE2D4]", "shadow-sm");
-        el.classList.add("text-[#471D1F]", "hover:bg-[#EEE2D4]/70");
+        el.classList.add("text-[#471D1F]", "hover:bg-[#EEE2D4]/75");
       }
     });
     document.querySelectorAll("[data-mobile-nav-key]").forEach((el) => {
@@ -510,8 +1074,19 @@
     });
   }
 
+  function renderLoadingState(label = "Loading Eyeconic collection...") {
+    appMain.innerHTML = `
+      <section class="bg-background py-20 px-4 text-center">
+        <div class="max-w-sm mx-auto rounded-2xl border border-[#B09D8F]/35 bg-[#32191D]/80 p-8 text-[#EEE2D4] space-y-3">
+          <i class="fas fa-spinner fa-spin text-2xl text-[#D7C6B4]"></i>
+          <p class="text-sm font-ibm-plex-sans text-[#D7C6B4]">${escapeHtml(label)}</p>
+        </div>
+      </section>
+    `;
+  }
+
   // --- Product Card Component ---
-  function renderProductCard(product) {
+  function renderProductCard(product, extraBadgeText = "") {
     const hasDiscount = product.originalPrice && product.originalPrice > product.price;
     const discountBadge = hasDiscount
       ? `<span class="bg-[#471D1F] text-[#EEE2D4] text-[9px] lg:text-[10px] font-ibm-plex-sans font-semibold tracking-wider uppercase px-2 py-1 rounded-full shadow-sm">${product.discountPercent}% OFF</span>`
@@ -549,7 +1124,8 @@
           </button>
         </div>
         <div class="pt-3 px-3 pb-3.5 lg:pt-3.5 lg:px-3.5 lg:pb-4 flex flex-col bg-[#EEE2D4]">
-          <h3 class="font-ibm-plex-sans font-medium text-[#32191D] text-[13.5px] lg:text-[14px] mb-1.5 leading-snug line-clamp-1 group-hover:text-[#471D1F] transition-colors">${escapeHtml(product.name)}</h3>
+          <h3 class="font-ibm-plex-sans font-medium text-[#32191D] text-[13.5px] lg:text-[14px] mb-1 leading-snug line-clamp-1 group-hover:text-[#471D1F] transition-colors">${escapeHtml(product.name)}</h3>
+          ${extraBadgeText ? `<p class="text-[11px] font-ibm-plex-sans text-[#6E534F] mb-1.5 truncate">${escapeHtml(extraBadgeText)}</p>` : ""}
           <div class="mt-auto min-h-[1.75rem] flex items-center">
             ${priceOrStockHtml}
           </div>
@@ -563,7 +1139,10 @@
     document.title = "Eyeconic";
     setActiveNav("home");
 
-    const desktopSlides = categories
+    const products = getCatalogProducts();
+    const displayCategories = categories.length > 0 ? categories : coreCategories;
+
+    const desktopSlides = displayCategories
       .map(
         (cat) => `
           <div class="swiper-slide">
@@ -580,7 +1159,7 @@
       )
       .join("");
 
-    const mobileCards = categories
+    const mobileCards = displayCategories
       .map(
         (cat) => `
           <a href="/products?category=${encodeURIComponent(cat.slug)}" data-link class="group block w-full relative rounded-xl border border-[#B09D8F]/45 overflow-hidden aspect-[3/4] shadow-[0_10px_24px_rgba(30,14,17,0.28)] img-shimmer">
@@ -593,12 +1172,25 @@
       )
       .join("");
 
-    const mensCount = products.filter((p) => p.categories.includes("mens-accessories")).length;
+    const mensPool = products.filter((p) => matchesAudience(p, "men"));
+    const womensPool = products.filter((p) => matchesAudience(p, "women"));
+    const mensCount = mensPool.length;
+    const womensCount = womensPool.length;
+
     const mensShowcaseCards = mensSubcategories
       .map((sub) => {
-        const subCount = products.filter((p) => p.categories.includes(sub.slug)).length;
+        const targetCat = sub.primaryCategory || "bracelets";
+        const subCount = mensPool.filter((p) =>
+          sub.slug === "mens-neck-pieces"
+            ? p.primaryCategory === "pendant" || p.primaryCategory === "necklace"
+            : p.primaryCategory === targetCat
+        ).length;
+        const href =
+          sub.slug === "mens-neck-pieces"
+            ? `/products?audience=men&category=pendant`
+            : `/products?audience=men&category=${encodeURIComponent(targetCat)}`;
         return `
-          <a href="/products?category=${encodeURIComponent(sub.slug)}" data-link class="group block relative rounded-2xl border border-[#B09D8F]/45 overflow-hidden aspect-[3/4] shadow-[0_12px_30px_rgba(30,14,17,0.34)] hover:shadow-[0_20px_44px_rgba(30,14,17,0.48)] transition-all duration-300 img-shimmer">
+          <a href="${href}" data-link class="group block relative rounded-2xl border border-[#B09D8F]/45 overflow-hidden aspect-[3/4] shadow-[0_12px_30px_rgba(30,14,17,0.34)] hover:shadow-[0_20px_44px_rgba(30,14,17,0.48)] transition-all duration-300 img-shimmer">
             <img src="${escapeHtml(sub.image)}" alt="${escapeHtml(sub.fullName || sub.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
             <div class="absolute inset-x-0 bottom-0 min-h-[160px] flex flex-col justify-end items-center text-center px-4 pb-5" style="background: linear-gradient(to top, rgba(50, 25, 29, 0.95) 0%, rgba(71, 29, 31, 0.8) 50%, rgba(71, 29, 31, 0.25) 80%, transparent 100%);">
               <h3 class="text-[#EEE2D4] text-[16px] sm:text-[19px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(sub.fullName || sub.name)}</h3>
@@ -619,8 +1211,9 @@
     };
 
     function getBundleProducts(bundle) {
+      if (products.length === 0) return [];
       return bundle.slugs
-        .map((slug, idx) => getProductBySlug(slug) || products[idx])
+        .map((slug, idx) => getProductBySlug(slug) || products[idx % products.length])
         .filter(Boolean);
     }
 
@@ -634,6 +1227,9 @@
 
     function renderBundleCardsHtml(bundle) {
       const items = getBundleProducts(bundle);
+      if (items.length === 0) {
+        return `<div class="col-span-3 py-8 text-center text-xs font-ibm-plex-sans text-[#D7C6B4]">Curated bundle pieces will appear once catalog products are loaded.</div>`;
+      }
       return items
         .map(
           (item) => `
@@ -655,13 +1251,13 @@
     const bundleTabsHtml = bundleVibes
       .map((bundle, idx) => {
         const isActive = idx === 0;
-        return `<button type="button" data-bundle-vibe="${bundle.id}" class="px-3.5 py-1.5 rounded-full text-xs font-ibm-plex-sans transition-all cursor-pointer ${isActive ? "bg-[#EEE2D4] text-[#32191D] font-semibold shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/40 hover:bg-[#EEE2D4]/20 hover:text-[#EEE2D4]"}">${escapeHtml(bundle.label)}</button>`;
+        return `<button type="button" data-bundle-vibe="${escapeHtml(bundle.id)}" class="px-3.5 py-1.5 rounded-full text-xs font-ibm-plex-sans transition-all cursor-pointer ${isActive ? "bg-[#EEE2D4] text-[#32191D] font-semibold shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/40 hover:bg-[#EEE2D4]/20 hover:text-[#EEE2D4]"}">${escapeHtml(bundle.label)}</button>`;
       })
       .join("");
     const initialBundleButtonText =
       initialBundlePricing.discount.discountPercent > 0
         ? `Add 3-Piece Bundle (₹${formatINR(initialBundlePricing.discount.finalTotal)} · ${initialBundlePricing.discount.discountPercent}% OFF)`
-        : `Add 3-Piece Bundle (₹${initialBundlePricing.subtotal})`;
+        : `Add 3-Piece Bundle (₹${formatINR(initialBundlePricing.subtotal)})`;
     const initialBundleNote =
       initialBundlePricing.discount.discountPercent > 0
         ? `Bundle Savings: ${initialBundlePricing.discount.discountPercent}% OFF (${initialBundlePricing.discount.effectiveCode})`
@@ -699,7 +1295,16 @@
       </div>
     `;
 
-    const heroHighlightProduct = getProductBySlug("star-promise-necklace") || products[0];
+    const heroHighlightProduct = getProductBySlug("star-promise-necklace") || products[0] || null;
+    const ringsBannerImg = (getCategoryBySlug("rings") && getCategoryBySlug("rings").image) || "/assets/eyeconic-logo.jpg";
+    const braceletsBannerImg = (getCategoryBySlug("bracelets") && getCategoryBySlug("bracelets").image) || "/assets/eyeconic-logo.jpg";
+    const heroPrimaryCardHtml = heroHighlightProduct
+      ? `<a href="/products/${encodeURIComponent(heroHighlightProduct.slug)}" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-xl aspect-[3/4] img-shimmer">
+           <img src="${escapeHtml(heroHighlightProduct.image)}" alt="${escapeHtml(heroHighlightProduct.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+         </a>`
+      : `<a href="/products" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-xl aspect-[3/4] img-shimmer">
+           <img src="${escapeHtml((getCategoryBySlug("necklace") && getCategoryBySlug("necklace").image) || "/assets/eyeconic-logo.jpg")}" alt="Eyeconic Jewellery" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+         </a>`;
 
     appMain.innerHTML = `
       <!-- Big Flowing Marketing Offer Runway Marquee -->
@@ -731,21 +1336,25 @@
                   <span>Shop Bestsellers</span>
                   <i class="fas fa-arrow-right text-[10px]"></i>
                 </a>
-                <a href="/products?category=under-99" data-link class="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-transparent border border-[#B09D8F]/65 hover:bg-[#EEE2D4]/15 text-[#EEE2D4] text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider transition-colors">
-                  <span>Explore Under ₹99</span>
+                <a href="/products?audience=women" data-link class="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-transparent border border-[#B09D8F]/65 hover:bg-[#EEE2D4]/15 text-[#EEE2D4] text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider transition-colors">
+                  <span>Women (${womensCount})</span>
+                </a>
+                <a href="/products?audience=men" data-link class="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-transparent border border-[#B09D8F]/65 hover:bg-[#EEE2D4]/15 text-[#EEE2D4] text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider transition-colors">
+                  <span>Men (${mensCount})</span>
+                </a>
+                <a href="/products?category=under-99" data-link class="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-transparent border border-[#B09D8F]/45 hover:bg-[#EEE2D4]/15 text-[#D7C6B4] text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider transition-colors">
+                  <span>Under ₹99</span>
                 </a>
               </div>
             </div>
             <div class="hidden lg:grid lg:col-span-5 grid-cols-2 gap-4 items-center">
-              <a href="/products/${encodeURIComponent(heroHighlightProduct.slug)}" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-xl aspect-[3/4] img-shimmer">
-                <img src="${escapeHtml(heroHighlightProduct.image)}" alt="${escapeHtml(heroHighlightProduct.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
-              </a>
+              ${heroPrimaryCardHtml}
               <div class="space-y-4">
                 <a href="/products?category=rings" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-lg aspect-square img-shimmer">
-                  <img src="${escapeHtml(categories[3].image)}" alt="Promise & Tulip Rings" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                  <img src="${escapeHtml(ringsBannerImg)}" alt="Promise & Tulip Rings" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
                 </a>
                 <a href="/products?category=bracelets" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-lg aspect-square img-shimmer">
-                  <img src="${escapeHtml(categories[1].image)}" alt="Tulip Bracelets" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                  <img src="${escapeHtml(braceletsBannerImg)}" alt="Bracelets" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
                 </a>
               </div>
             </div>
@@ -783,24 +1392,24 @@
             </button>
           </div>
 
-          <!-- Mobile & Tablet 2-Column Grid (tight spacing between columns) -->
+          <!-- Mobile & Tablet 2-Column Grid -->
           <div class="grid grid-cols-2 gap-2.5 sm:gap-3 lg:hidden">
             ${mobileCards}
           </div>
         </div>
       </section>
 
-      <!-- Men's Collection Showcase (4 Balanced Sub-Type Cards) -->
+      <!-- Men's Collection Showcase -->
       <section class="bg-background py-8 md:py-12 border-t border-[#B09D8F]/20">
         <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
           <div class="flex flex-col lg:flex-row lg:items-end justify-between mb-6 md:mb-8 gap-2">
             <div class="text-center lg:text-left">
-              <span class="inline-block text-[11px] font-ibm-plex-sans uppercase tracking-[0.22em] text-[#D7C6B4] mb-1">Signature Edit</span>
+              <span class="inline-block text-[11px] font-ibm-plex-sans uppercase tracking-[0.22em] text-[#D7C6B4] mb-1">Signature Edit (Includes Unisex)</span>
               <h2 class="font-urbanist font-medium text-[26px] md:text-[36px] xl:text-[40px] text-[#EEE2D4] tracking-[-0.02em] leading-tight">
                 Men's <span class="font-editorial italic font-semibold text-[#D7C6B4]">Collection</span>
               </h2>
             </div>
-            <a href="/products?category=mens-accessories" data-link class="inline-flex items-center justify-center lg:justify-start gap-2 text-xs font-ibm-plex-sans uppercase tracking-[0.16em] text-[#D7C6B4] hover:text-[#EEE2D4] border-b border-[#B09D8F]/50 pb-1 self-center lg:self-auto transition-colors">
+            <a href="/products?audience=men" data-link class="inline-flex items-center justify-center lg:justify-start gap-2 text-xs font-ibm-plex-sans uppercase tracking-[0.16em] text-[#D7C6B4] hover:text-[#EEE2D4] border-b border-[#B09D8F]/50 pb-1 self-center lg:self-auto transition-colors">
               <span>Explore All ${mensCount} Men's Pieces</span>
               <i class="fas fa-arrow-right text-[10px]"></i>
             </a>
@@ -812,7 +1421,7 @@
         </div>
       </section>
 
-      <!-- Curated 3-Piece Bundles Section (Below Men's Collection) -->
+      <!-- Curated 3-Piece Bundles Section -->
       <section class="bg-background py-8 md:py-12 border-t border-[#B09D8F]/20">
         <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
           <div class="flex flex-col lg:flex-row lg:items-end justify-between mb-6 md:mb-8 gap-3">
@@ -865,7 +1474,7 @@
     function formatBundleActionText(pricing) {
       return pricing.discount.discountPercent > 0
         ? `Add 3-Piece Bundle (₹${formatINR(pricing.discount.finalTotal)} · ${pricing.discount.discountPercent}% OFF)`
-        : `Add 3-Piece Bundle (₹${pricing.subtotal})`;
+        : `Add 3-Piece Bundle (₹${formatINR(pricing.subtotal)})`;
     }
 
     if (bundleVibeTabsEl && bundleCardsGridEl) {
@@ -952,66 +1561,119 @@
 
   // --- Products Listing View ---
   function renderProductsListing(searchParams) {
-    const categorySlug = searchParams.get("category") || "";
+    const rawCatSlug = (searchParams.get("category") || "").trim().toLowerCase();
+    const rawAudience = (searchParams.get("audience") || "").trim().toLowerCase();
+    const initialTheme = (searchParams.get("theme") || "").trim();
     const query = (searchParams.get("q") || "").trim();
-    const category = getCategoryBySlug(categorySlug);
 
-    const isMensSubcategory = mensSubcategories.some((sub) => sub.slug === categorySlug);
-    const isMensView = (categorySlug === "mens-accessories" || isMensSubcategory) && !query;
+    let effectiveCategory = rawCatSlug;
+    let initialAudience = ["men", "women", "unisex"].includes(rawAudience) ? rawAudience : "all";
 
-    let titleText = "All Products";
-    let subtitleText = "";
+    if (rawCatSlug === "mens-accessories") {
+      effectiveCategory = "";
+      if (initialAudience === "all") initialAudience = "men";
+    } else if (rawCatSlug === "womens-collection") {
+      effectiveCategory = "";
+      if (initialAudience === "all") initialAudience = "women";
+    } else if (rawCatSlug.startsWith("mens-")) {
+      const subObj = mensSubcategories.find((s) => s.slug === rawCatSlug);
+      if (subObj) {
+        effectiveCategory = subObj.primaryCategory || "";
+        if (initialAudience === "all") initialAudience = "men";
+      }
+    } else if (rawCatSlug) {
+      effectiveCategory = normalizeCategorySlug(rawCatSlug);
+    }
+
+    const category = getCategoryBySlug(rawCatSlug === "mens-accessories" || rawCatSlug.startsWith("mens-") ? rawCatSlug : effectiveCategory);
+    const isMensView = initialAudience === "men" && !query;
+    const isWomensView = initialAudience === "women" && !query;
+
+    let titleText = "All Jewellery";
+    let subtitleText = "Anti-tarnish rings, necklaces, pendants, charms, earrings & bracelets";
     if (query) {
       titleText = `Search: "${query}"`;
       subtitleText = "Matching jewelry and accessories from Eyeconic";
-    } else if (category) {
+    } else if (category && rawCatSlug !== "mens-accessories" && rawCatSlug !== "womens-collection") {
       titleText = category.fullName || category.name;
+      if (initialAudience === "men" && !rawCatSlug.startsWith("mens-")) {
+        titleText = `Men's ${titleText}`;
+      } else if (initialAudience === "women") {
+        titleText = `Women's ${titleText}`;
+      }
       subtitleText = category.subtitle || "";
+    } else if (isMensView) {
+      titleText = (mensCollectionCategory && mensCollectionCategory.name) || "Men's Collection";
+      subtitleText = (mensCollectionCategory && mensCollectionCategory.subtitle) || "Includes Men & Unisex pieces";
+    } else if (isWomensView) {
+      titleText = (womensCollectionCategory && womensCollectionCategory.name) || "Women's Collection";
+      subtitleText = (womensCollectionCategory && womensCollectionCategory.subtitle) || "Includes Women & Unisex pieces";
+    } else if (initialAudience === "unisex") {
+      titleText = "Unisex Collection";
+      subtitleText = "Versatile everyday pieces crafted for everyone";
     }
 
     document.title = `${titleText} | Eyeconic`;
 
-    if (categorySlug === "bestsellers") setActiveNav("bestsellers");
-    else if (categorySlug === "rings") setActiveNav("rings");
-    else if (categorySlug === "necklaces") setActiveNav("necklaces");
-    else if (categorySlug === "bracelets" || categorySlug === "bracelets-1") setActiveNav("bracelets");
-    else if (categorySlug === "earrings") setActiveNav("earrings");
-    else if (categorySlug === "jewellery-box") setActiveNav("jewellery-box");
-    else if (categorySlug === "mens-accessories" || isMensSubcategory) setActiveNav("mens-accessories");
+    if (effectiveCategory === "bestsellers") setActiveNav("bestsellers");
+    else if (CORE_CATEGORY_SLUGS.has(effectiveCategory)) setActiveNav(effectiveCategory);
+    else if (initialAudience === "men") setActiveNav("men");
+    else if (initialAudience === "women") setActiveNav("women");
     else setActiveNav("");
 
     const state = {
+      audience: initialAudience,
+      selectedThemes: initialTheme ? [initialTheme] : [],
       inStockOnly: false,
       newArrivalsOnly: false,
       priceRange: "all",
       sortBy: "newest"
     };
 
+    const products = getCatalogProducts();
+
     function getFilteredProducts() {
       let list = products.slice();
 
-      if (categorySlug === "bestsellers") {
-        list = list.filter((p) => BESTSELLERS_SLUGS.includes(p.slug));
-      } else if (categorySlug) {
-        list = list.filter((p) => p.categories.includes(categorySlug));
+      if (effectiveCategory === "bestsellers") {
+        list = list.filter((p) => p.categories.includes("bestsellers") || BESTSELLERS_SLUGS.includes(p.slug));
+      } else if (effectiveCategory === "under-99") {
+        list = list.filter((p) => p.categories.includes("under-99") || p.price <= 99);
+      } else if (effectiveCategory) {
+        if (rawCatSlug === "mens-neck-pieces") {
+          list = list.filter((p) => p.primaryCategory === "pendant" || p.primaryCategory === "necklace");
+        } else {
+          list = list.filter((p) => p.primaryCategory === effectiveCategory || p.categories.includes(effectiveCategory));
+        }
       }
+
+      if (state.audience !== "all") {
+        list = list.filter((p) => matchesAudience(p, state.audience));
+      }
+
+      if (state.selectedThemes.length > 0) {
+        const lowerWanted = state.selectedThemes.map((t) => t.toLowerCase());
+        list = list.filter((p) => {
+          const pThemes = (p.themes || []).map((t) => t.toLowerCase());
+          return lowerWanted.some((wt) => pThemes.includes(wt));
+        });
+      }
+
       if (query) {
         const lower = query.toLowerCase();
-        list = list.filter((p) => p.name.toLowerCase().includes(lower));
+        list = list.filter(
+          (p) =>
+            p.name.toLowerCase().includes(lower) ||
+            p.primaryCategory.toLowerCase().includes(lower) ||
+            (p.themes || []).some((t) => t.toLowerCase().includes(lower))
+        );
       }
-      if (state.inStockOnly) {
-        list = list.filter((p) => p.inStock);
-      }
-      if (state.newArrivalsOnly) {
-        list = list.filter((p) => p.isNew);
-      }
-      if (state.priceRange === "under-99") {
-        list = list.filter((p) => p.price <= 99);
-      } else if (state.priceRange === "100-299") {
-        list = list.filter((p) => p.price >= 100 && p.price <= 299);
-      } else if (state.priceRange === "300-plus") {
-        list = list.filter((p) => p.price >= 300);
-      }
+
+      if (state.inStockOnly) list = list.filter((p) => p.inStock);
+      if (state.newArrivalsOnly) list = list.filter((p) => p.isNew);
+      if (state.priceRange === "under-99") list = list.filter((p) => p.price <= 99);
+      else if (state.priceRange === "100-299") list = list.filter((p) => p.price >= 100 && p.price <= 299);
+      else if (state.priceRange === "300-plus") list = list.filter((p) => p.price >= 300);
 
       switch (state.sortBy) {
         case "oldest":
@@ -1030,8 +1692,15 @@
           list.sort((a, b) => b.name.localeCompare(a.name));
           break;
         default:
-          if (categorySlug === "bestsellers") {
-            list.sort((a, b) => BESTSELLERS_SLUGS.indexOf(a.slug) - BESTSELLERS_SLUGS.indexOf(b.slug));
+          if (effectiveCategory === "bestsellers") {
+            list.sort((a, b) => {
+              const ia = BESTSELLERS_SLUGS.indexOf(a.slug);
+              const ib = BESTSELLERS_SLUGS.indexOf(b.slug);
+              if (ia !== -1 && ib !== -1) return ia - ib;
+              if (ia !== -1) return -1;
+              if (ib !== -1) return 1;
+              return a.orderIndex - b.orderIndex;
+            });
           } else {
             list.sort((a, b) => a.orderIndex - b.orderIndex);
           }
@@ -1040,81 +1709,45 @@
       return list;
     }
 
-    const mensTotalCount = products.filter((p) => p.categories.includes("mens-accessories")).length;
-    const chipSource = isMensView
-      ? [
-          { slug: "mens-accessories", label: `All Men's (${mensTotalCount})` },
-          ...mensSubcategories.map((sub) => ({
-            slug: sub.slug,
-            label: `${sub.name} (${products.filter((p) => p.categories.includes(sub.slug)).length})`
-          })),
-          { slug: "", label: "All Store" }
-        ]
-      : [
-          { slug: "", label: "All" },
-          { slug: "bestsellers", label: "Best Selling" },
-          { slug: "under-99", label: "Under 99/-" },
-          { slug: "rings", label: "Rings" },
-          { slug: "necklaces", label: "Necklaces" },
-          { slug: "bracelets", label: "Tulip Bracelets" },
-          { slug: "earrings", label: "Earrings" },
-          { slug: "jewellery-box", label: "Jewellery Box" },
-          { slug: "mens-accessories", label: "Men's Collection" }
-        ];
+    const chipSource = [
+      { label: "All", href: "/products", active: !effectiveCategory && initialAudience === "all" && !query },
+      { label: "Best Selling", href: "/products?category=bestsellers", active: effectiveCategory === "bestsellers" && !query },
+      { label: "Under ₹99", href: "/products?category=under-99", active: effectiveCategory === "under-99" && !query },
+      ...coreCategories.map((c) => ({
+        label: c.name,
+        href: initialAudience !== "all" ? `/products?audience=${encodeURIComponent(initialAudience)}&category=${encodeURIComponent(c.slug)}` : `/products?category=${encodeURIComponent(c.slug)}`,
+        active: effectiveCategory === c.slug && !query
+      })),
+      { label: "Women's", href: "/products?audience=women", active: initialAudience === "women" && !effectiveCategory && !query },
+      { label: "Men's", href: "/products?audience=men", active: initialAudience === "men" && !effectiveCategory && !query }
+    ];
+
     const quickFilterChips = chipSource
-      .map((chip) => {
-        const isActive = chip.slug === categorySlug && !query;
-        const href = chip.slug ? `/products?category=${encodeURIComponent(chip.slug)}` : "/products";
-        return `<a href="${href}" data-link class="px-3.5 py-1.5 rounded-full text-xs font-ibm-plex-sans transition-all ${isActive ? "bg-[#EEE2D4] text-[#32191D] font-semibold shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/35 hover:bg-[#EEE2D4]/20"}">${escapeHtml(chip.label)}</a>`;
-      })
+      .map(
+        (chip) =>
+          `<a href="${chip.href}" data-link class="px-3.5 py-1.5 rounded-full text-xs font-ibm-plex-sans transition-all ${chip.active ? "bg-[#EEE2D4] text-[#32191D] font-semibold shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/35 hover:bg-[#EEE2D4]/20"}">${escapeHtml(chip.label)}</a>`
+      )
       .join("");
 
-    const mensSubcategoryShowcase = isMensView
-      ? `
-        <div class="mb-8 md:mb-10">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <h2 class="font-urbanist font-medium text-[18px] md:text-[22px] text-[#EEE2D4]">
-              Browse Men's <span class="font-editorial italic font-semibold text-[#D7C6B4]">Sub-Types</span>
-            </h2>
-            ${isMensSubcategory ? `<a href="/products?category=mens-accessories" data-link class="text-xs font-ibm-plex-sans text-[#D7C6B4] hover:underline">View All ${mensTotalCount} Men's Pieces &rarr;</a>` : ""}
-          </div>
-          <div class="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
-            ${mensSubcategories
-              .map((sub) => {
-                const subCount = products.filter((p) => p.categories.includes(sub.slug)).length;
-                const isSelected = categorySlug === sub.slug;
-                return `
-                  <a href="/products?category=${encodeURIComponent(sub.slug)}" data-link class="group relative rounded-xl overflow-hidden aspect-[4/3] sm:aspect-[16/10] border transition-all duration-300 ${isSelected ? "border-[#B09D8F] ring-2 ring-[#B09D8F]/70 shadow-[0_12px_30px_rgba(30,14,17,0.45)]" : "border-[#B09D8F]/35 hover:border-[#B09D8F]/80 shadow-[0_8px_22px_rgba(30,14,17,0.3)]"}">
-                    <img src="${escapeHtml(sub.image)}" alt="${escapeHtml(sub.fullName || sub.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
-                    <div class="absolute inset-0 flex flex-col justify-end p-3.5 sm:p-4" style="background: linear-gradient(to top, rgba(50, 25, 29, 0.94) 0%, rgba(71, 29, 31, 0.72) 55%, rgba(71, 29, 31, 0.2) 100%);">
-                      <div class="flex items-end justify-between gap-2">
-                        <div>
-                          <h3 class="text-[#EEE2D4] text-[15px] sm:text-[17px] font-ibm-plex-sans font-semibold leading-tight">${escapeHtml(sub.name)}</h3>
-                          <span class="text-[11px] font-ibm-plex-sans text-[#D7C6B4]">${subCount} ${subCount === 1 ? "Piece" : "Pieces"}</span>
-                        </div>
-                        <span class="w-7 h-7 rounded-full flex items-center justify-center ${isSelected ? "bg-[#EEE2D4] text-[#32191D]" : "bg-[#EEE2D4]/15 text-[#EEE2D4] group-hover:bg-[#EEE2D4] group-hover:text-[#32191D]"} transition-colors">
-                          <i class="fas fa-arrow-right text-[10px]"></i>
-                        </span>
-                      </div>
-                    </div>
-                  </a>
-                `;
-              })
-              .join("")}
-          </div>
-        </div>
-      `
-      : "";
+    const bannerImage =
+      (category && category.image) ||
+      (initialAudience === "men" && mensCollectionCategory && mensCollectionCategory.image) ||
+      (initialAudience === "women" && womensCollectionCategory && womensCollectionCategory.image) ||
+      (coreCategories[1] && coreCategories[1].image) ||
+      "/assets/eyeconic-logo.jpg";
 
-    const bannerImage = category ? category.image : categories[2].image;
+    const themePillsHtml = STORE_THEMES.map((theme) => {
+      const active = state.selectedThemes.some((t) => t.toLowerCase() === theme.toLowerCase());
+      return `<button type="button" data-filter-theme="${escapeHtml(theme)}" class="px-2.5 py-1 rounded-full text-[11px] font-ibm-plex-sans border transition-colors cursor-pointer ${active ? "bg-primary text-primary-foreground border-primary font-semibold" : "bg-[#FAF5EF] text-[#32191D] border-border hover:border-primary"}">${escapeHtml(theme)}</button>`;
+    }).join("");
 
     appMain.innerHTML = `
       <section class="bg-background py-6 md:py-10">
         <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
-          <!-- Luxury Category Showcase Header -->
+          <!-- Collection Banner -->
           <div class="relative rounded-2xl border border-[#B09D8F]/35 bg-gradient-to-r from-[#32191D] via-[#471D1F] to-[#471D1F] px-6 py-8 md:py-10 mb-8 md:mb-10 overflow-hidden shadow-[0_18px_45px_rgba(30,14,17,0.38)]">
             <img src="${escapeHtml(bannerImage)}" alt="${escapeHtml(titleText)}" class="absolute right-0 top-0 h-full w-1/2 object-cover opacity-20 mix-blend-luminosity pointer-events-none">
-            <div class="relative z-10 text-center max-w-2xl mx-auto">
+            <div class="relative z-10 text-center max-w-3xl mx-auto">
               <span class="inline-block text-[10px] font-ibm-plex-sans uppercase tracking-[0.24em] text-[#D7C6B4] mb-2">Eyeconic Collection</span>
               <h1 class="font-editorial italic font-semibold text-[34px] md:text-[46px] text-[#EEE2D4] tracking-[-0.01em] leading-tight">${escapeHtml(titleText)}</h1>
               ${subtitleText ? `<p class="font-ibm-plex-sans text-[13.5px] md:text-[15px] text-[#D7C6B4]/90 mt-2">${escapeHtml(subtitleText)}</p>` : ""}
@@ -1123,7 +1756,6 @@
               </div>
             </div>
           </div>
-          ${mensSubcategoryShowcase}
 
           <div class="flex flex-col lg:flex-row gap-8 items-start">
             <!-- Mobile Filter Button -->
@@ -1145,6 +1777,34 @@
               </div>
 
               <div class="space-y-6">
+                <div>
+                  <h4 class="font-ibm-plex-sans font-semibold text-[13px] text-foreground mb-3">Audience</h4>
+                  <div class="space-y-2 text-[13px] font-ibm-plex-sans text-foreground">
+                    ${[
+                      { value: "all", label: "All Audiences" },
+                      { value: "women", label: "Women (incl. Unisex)" },
+                      { value: "men", label: "Men (incl. Unisex)" },
+                      { value: "unisex", label: "Unisex Only" }
+                    ]
+                      .map(
+                        (opt) => `
+                          <label class="flex items-center gap-2.5 cursor-pointer select-none">
+                            <input type="radio" name="filterAudience" value="${opt.value}" ${state.audience === opt.value ? "checked" : ""} class="accent-primary">
+                            <span>${opt.label}</span>
+                          </label>
+                        `
+                      )
+                      .join("")}
+                  </div>
+                </div>
+
+                <div>
+                  <h4 class="font-ibm-plex-sans font-semibold text-[13px] text-foreground mb-3">Themes</h4>
+                  <div id="filterThemePills" class="flex flex-wrap gap-1.5">
+                    ${themePillsHtml}
+                  </div>
+                </div>
+
                 <div>
                   <h4 class="font-ibm-plex-sans font-semibold text-[13px] text-foreground mb-3">Availability</h4>
                   <div class="space-y-2.5 text-[13px] font-ibm-plex-sans text-foreground">
@@ -1186,7 +1846,7 @@
             <!-- Right Products Column -->
             <div class="flex-1 w-full">
               <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
-                <p id="listingSummaryText" class="text-[13px] font-ibm-plex-sans text-[#D7C6B4]">Showing all products${category ? ` on ${escapeHtml(category.name)}` : ""}</p>
+                <p id="listingSummaryText" class="text-[13px] font-ibm-plex-sans text-[#D7C6B4]">Showing products</p>
                 <div class="relative">
                   <select id="sortSelect" data-sort-select class="appearance-none bg-[#EEE2D4] border border-[#B09D8F]/70 rounded-full px-4 py-2 pr-9 text-[13px] font-ibm-plex-sans font-medium text-[#32191D] focus:outline-none focus:border-primary cursor-pointer shadow-sm">
                     <option value="newest">Newest First</option>
@@ -1220,50 +1880,50 @@
     const mobileCountEl = document.getElementById("mobileResultCount");
     const filterSidebar = document.getElementById("filterSidebar");
 
+    function updateThemeButtonsUi() {
+      document.querySelectorAll("[data-filter-theme]").forEach((btn) => {
+        const theme = btn.dataset.filterTheme;
+        const active = state.selectedThemes.some((t) => t.toLowerCase() === theme.toLowerCase());
+        btn.className = `px-2.5 py-1 rounded-full text-[11px] font-ibm-plex-sans border transition-colors cursor-pointer ${active ? "bg-primary text-primary-foreground border-primary font-semibold" : "bg-[#FAF5EF] text-[#32191D] border-border hover:border-primary"}`;
+      });
+    }
+
     function updateGrid() {
       const list = getFilteredProducts();
       if (list.length === 0) {
         gridEl.className = "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 lg:gap-6";
         gridEl.innerHTML = "";
         emptyEl.classList.remove("hidden");
-      } else if (categorySlug === "mens-accessories" && !query && mensSubcategories.length > 0) {
-        emptyEl.classList.add("hidden");
-        gridEl.className = "space-y-12";
-        gridEl.innerHTML = mensSubcategories
-          .map((sub) => {
-            const subItems = list.filter((p) => p.categories.includes(sub.slug));
-            if (subItems.length === 0) return "";
-            return `
-              <div class="pt-6 first:pt-0 border-t first:border-t-0 border-[#B09D8F]/20">
-                <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
-                  <div>
-                    <h2 class="font-urbanist font-medium text-[22px] md:text-[28px] text-[#EEE2D4] tracking-[-0.02em] leading-tight">
-                      Men's <span class="font-editorial italic font-semibold text-[#D7C6B4]">${escapeHtml(sub.name)}</span>
-                    </h2>
-                    ${sub.subtitle ? `<p class="text-xs font-ibm-plex-sans text-[#D7C6B4]/80 mt-0.5">${escapeHtml(sub.subtitle)}</p>` : ""}
-                  </div>
-                  <a href="/products?category=${encodeURIComponent(sub.slug)}" data-link class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#EEE2D4]/10 border border-[#B09D8F]/35 text-[#D7C6B4] hover:bg-[#EEE2D4] hover:text-[#32191D] text-xs font-ibm-plex-sans font-medium transition-colors">
-                    <span>${subItems.length} ${subItems.length === 1 ? "Piece" : "Pieces"}</span>
-                    <i class="fas fa-arrow-right text-[9px]"></i>
-                  </a>
-                </div>
-                <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 lg:gap-6">
-                  ${subItems.map(renderProductCard).join("")}
-                </div>
-              </div>
-            `;
-          })
-          .join("");
       } else {
         emptyEl.classList.add("hidden");
         gridEl.className = "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 lg:gap-6";
-        gridEl.innerHTML = list.map(renderProductCard).join("");
+        gridEl.innerHTML = list.map((p) => renderProductCard(p)).join("");
       }
-      const displayCategoryName = category ? (category.fullName || category.name) : "";
-      const label = category ? `Showing ${list.length} product${list.length === 1 ? "" : "s"} on ${displayCategoryName}` : `Showing ${list.length} product${list.length === 1 ? "" : "s"}`;
-      summaryEl.textContent = label;
+
+      const labelParts = [`Showing ${list.length} product${list.length === 1 ? "" : "s"}`];
+      if (state.audience !== "all") labelParts.push(`Audience: ${getAudienceLabel(state.audience)}`);
+      if (state.selectedThemes.length > 0) labelParts.push(`Themes: ${state.selectedThemes.join(", ")}`);
+      summaryEl.textContent = labelParts.join(" · ");
       if (mobileCountEl) mobileCountEl.textContent = `${list.length} items`;
     }
+
+    document.querySelectorAll('input[name="filterAudience"]').forEach((radio) => {
+      radio.addEventListener("change", (e) => {
+        state.audience = e.target.value;
+        updateGrid();
+      });
+    });
+
+    document.querySelectorAll("[data-filter-theme]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const theme = btn.dataset.filterTheme;
+        const idx = state.selectedThemes.findIndex((t) => t.toLowerCase() === theme.toLowerCase());
+        if (idx >= 0) state.selectedThemes.splice(idx, 1);
+        else state.selectedThemes.push(theme);
+        updateThemeButtonsUi();
+        updateGrid();
+      });
+    });
 
     document.getElementById("filterInStock").addEventListener("change", (e) => {
       state.inStockOnly = e.target.checked;
@@ -1285,9 +1945,14 @@
     });
 
     function clearAll() {
+      state.audience = "all";
+      state.selectedThemes = [];
       state.inStockOnly = false;
       state.newArrivalsOnly = false;
       state.priceRange = "all";
+      const allAud = document.querySelector('input[name="filterAudience"][value="all"]');
+      if (allAud) allAud.checked = true;
+      updateThemeButtonsUi();
       document.getElementById("filterInStock").checked = false;
       document.getElementById("filterNewArrivals").checked = false;
       const allPriceRadio = document.querySelector('input[name="filterPriceRange"][value="all"]');
@@ -1313,33 +1978,27 @@
     }
 
     document.title = `${product.name} | Eyeconic`;
-    const primaryCat = getCategoryBySlug(product.primaryCategory) || categories[0];
+    const primaryCat = getCategoryBySlug(product.primaryCategory) || coreCategories[0] || { slug: product.primaryCategory, name: getCoreCategoryName(product.primaryCategory) };
 
-    // Match nav state against product.primaryCategory first so breadcrumb and navbar align
-    const navSlug = primaryCat ? primaryCat.slug : "";
-    if (navSlug === "rings") setActiveNav("rings");
-    else if (navSlug === "necklaces") setActiveNav("necklaces");
-    else if (navSlug === "bracelets" || navSlug === "bracelets-1") setActiveNav("bracelets");
-    else if (navSlug === "earrings") setActiveNav("earrings");
-    else if (navSlug === "jewellery-box") setActiveNav("jewellery-box");
-    else if (navSlug === "mens-accessories" || product.categories.includes("mens-accessories")) setActiveNav("mens-accessories");
-    else setActiveNav("");
-
-    const hasDiscount = product.originalPrice && product.originalPrice > product.price;
-    const related = products
-      .filter((p) => p.slug !== product.slug && p.categories.some((c) => product.categories.includes(c)))
-      .slice(0, 4);
-
-    if (related.length < 4) {
-      products.forEach((p) => {
-        if (related.length < 4 && p.slug !== product.slug && !related.some((r) => r.slug === p.slug)) {
-          related.push(p);
-        }
-      });
+    // Strictly highlight navbar from primaryCategory (no mens-accessories override)
+    if (CORE_CATEGORY_SLUGS.has(product.primaryCategory)) {
+      setActiveNav(product.primaryCategory);
+    } else {
+      setActiveNav("");
     }
 
+    const hasDiscount = product.originalPrice && product.originalPrice > product.price;
+    const recommendedEntries = getRecommendedProducts(product, 4);
+
     let selectedQty = 1;
-    const maxQty = Math.max(1, product.qty || 1);
+    const maxQty = Math.max(1, product.stock || 1);
+
+    const themeChipsHtml = (product.themes || [])
+      .map(
+        (t) =>
+          `<a href="/products?theme=${encodeURIComponent(t)}" data-link class="px-2.5 py-0.5 rounded-full text-[11px] font-ibm-plex-sans bg-[#EEE2D4] border border-border text-[#471D1F] hover:bg-primary hover:text-primary-foreground transition-colors">${escapeHtml(t)}</a>`
+      )
+      .join("");
 
     appMain.innerHTML = `
       <section class="bg-background py-6 md:py-10">
@@ -1356,12 +2015,11 @@
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
             <!-- Left Image Gallery -->
             <div class="lg:col-span-7 flex flex-col-reverse sm:flex-row gap-4">
-              <!-- Thumbnails -->
-              <div class="flex sm:flex-col gap-3 shrink-0">
+              <div class="flex sm:flex-col gap-3 shrink-0 overflow-x-auto sm:overflow-visible">
                 ${(product.images && product.images.length ? product.images : [product.image])
                   .map(
                     (imgUrl, idx) => `
-                      <button type="button" data-pdp-thumb="${escapeHtml(imgUrl)}" class="w-16 h-16 rounded border-2 ${idx === 0 ? "border-[#EEE2D4]" : "border-transparent hover:border-[#D7C6B4]/60"} overflow-hidden bg-[#E4D5C5] cursor-pointer transition-colors">
+                      <button type="button" data-pdp-thumb="${escapeHtml(imgUrl)}" class="w-16 h-16 shrink-0 rounded border-2 ${idx === 0 ? "border-[#EEE2D4]" : "border-transparent hover:border-[#D7C6B4]/60"} overflow-hidden bg-[#E4D5C5] cursor-pointer transition-colors">
                         <img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(product.name)} ${idx + 1}" class="w-full h-full object-cover">
                       </button>
                     `
@@ -1369,7 +2027,6 @@
                   .join("")}
               </div>
 
-              <!-- Main Product Image -->
               <div class="relative flex-1 bg-[#E4D5C5] rounded-sm overflow-hidden aspect-square sm:aspect-[4/4.3] img-shimmer">
                 <img id="pdpMainImage" src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" class="w-full h-full object-cover">
                 <div class="absolute top-4 right-4 flex items-center gap-2">
@@ -1387,17 +2044,23 @@
               </div>
             </div>
 
-            <!-- Right Product Info & Actions (Vanilla Crème Panel) -->
+            <!-- Right Product Info & Actions -->
             <div class="lg:col-span-5 space-y-5 bg-[#D7C6B4] border border-border rounded-lg p-6 md:p-8 shadow-sm">
-              ${product.isNew || product.isOnSale ? `
-                <div class="flex items-center gap-2">
-                  ${product.isNew ? `<span class="px-2.5 py-0.5 text-[11px] font-ibm-plex-sans font-semibold uppercase bg-primary text-primary-foreground rounded-sm">NEW!</span>` : ""}
-                  ${product.isOnSale ? `<span class="px-2.5 py-0.5 text-[11px] font-ibm-plex-sans font-semibold uppercase bg-red-600 text-white rounded-sm">SALE</span>` : ""}
-                </div>
-              ` : ""}
+              <div class="flex flex-wrap items-center gap-2">
+                ${product.isNew ? `<span class="px-2.5 py-0.5 text-[11px] font-ibm-plex-sans font-semibold uppercase bg-primary text-primary-foreground rounded-sm">NEW!</span>` : ""}
+                ${product.isOnSale ? `<span class="px-2.5 py-0.5 text-[11px] font-ibm-plex-sans font-semibold uppercase bg-red-600 text-white rounded-sm">SALE</span>` : ""}
+                <a href="/products?audience=${encodeURIComponent(product.audience)}" data-link class="px-2.5 py-0.5 text-[11px] font-ibm-plex-sans font-semibold uppercase bg-[#EEE2D4] text-[#32191D] border border-border rounded-sm hover:bg-surface-hover">
+                  ${escapeHtml(getAudienceLabel(product.audience))}
+                </a>
+                <a href="/products?category=${encodeURIComponent(product.primaryCategory)}" data-link class="px-2.5 py-0.5 text-[11px] font-ibm-plex-sans font-medium bg-[#EEE2D4]/70 text-[#471D1F] border border-border rounded-sm hover:bg-surface-hover">
+                  ${escapeHtml(primaryCat.name)}
+                </a>
+              </div>
 
               <div>
                 <h1 class="text-[23px] lg:text-[27px] xl:text-[25px] font-normal text-foreground font-ibm-plex-sans leading-snug">${escapeHtml(product.name)}</h1>
+
+                ${themeChipsHtml ? `<div class="flex flex-wrap items-center gap-1.5 mt-2.5">${themeChipsHtml}</div>` : ""}
 
                 <div class="flex items-center justify-between gap-4 mt-3 pb-5 border-b border-border">
                   <div class="flex items-baseline gap-2.5 flex-wrap">
@@ -1408,7 +2071,7 @@
 
                   <div class="flex items-center gap-1.5 text-xs font-ibm-plex-sans font-medium ${product.inStock ? "text-green-700" : "text-red-700"}">
                     <span class="w-2 h-2 rounded-full ${product.inStock ? "bg-green-700" : "bg-red-700"}"></span>
-                    <span>${product.inStock ? "In Stock" : "Out of Stock"}</span>
+                    <span>${product.inStock ? `In Stock (${product.stock})` : "Out of Stock"}</span>
                   </div>
                 </div>
               </div>
@@ -1418,7 +2081,6 @@
                 <span>Secure Payment</span>
               </div>
 
-              <!-- Direct Tier Discount Offers -->
               <div class="rounded-lg bg-[#EEE2D4]/80 border border-border p-3 space-y-1.5 text-xs font-ibm-plex-sans">
                 <p class="font-semibold text-[#471D1F] flex items-center gap-1.5">
                   <i class="fas fa-percent text-[10px]"></i>
@@ -1428,7 +2090,6 @@
                 <p class="text-[#32191D]">• Buy above <strong>₹799</strong> &amp; get <strong>15% OFF</strong> (Code: <span class="font-mono font-semibold text-[#471D1F]">EYE15</span>)</p>
               </div>
 
-              <!-- Quantity + Add to Cart -->
               <div class="flex items-stretch gap-3 pt-1">
                 <div class="inline-flex items-center border border-border rounded-[4px] h-12 bg-surface">
                   <button type="button" id="pdpQtyDec" class="w-10 h-full flex items-center justify-center text-muted hover:bg-surface-hover disabled:opacity-40 cursor-pointer" ${!product.inStock ? "disabled" : ""}>−</button>
@@ -1448,7 +2109,6 @@
                 `}
               </div>
 
-              <!-- Buy Now Button -->
               ${product.inStock ? `
                 <button type="button" id="pdpBuyNowBtn" class="w-full h-12 rounded-[4px] bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer transition-colors">
                   <span>»</span>
@@ -1456,7 +2116,6 @@
                 </button>
               ` : ""}
 
-              <!-- Pay Securely Using & Pincode Delivery Estimator -->
               <div class="rounded-lg bg-[#EEE2D4]/85 border border-border p-3.5 space-y-2.5 text-xs font-ibm-plex-sans">
                 <p class="font-semibold text-[#32191D] flex items-center gap-1.5">
                   <i class="fas fa-truck text-[#471D1F]"></i>
@@ -1469,7 +2128,6 @@
                 <p id="pdpPincodeResult" class="text-[11px] text-[#6E534F]">Dispatched within 2–3 working days via India Post.</p>
               </div>
 
-              <!-- Collapsible Product Specs, Sizing & Care -->
               <div class="space-y-2 pt-1 text-xs font-ibm-plex-sans text-[#32191D]">
                 <details open class="rounded-lg bg-[#EEE2D4]/70 border border-border px-3.5 py-2.5">
                   <summary class="font-semibold cursor-pointer select-none flex items-center justify-between">
@@ -1494,7 +2152,6 @@
                 </details>
               </div>
 
-              <!-- Pay Securely Using -->
               <div class="pt-3 text-center">
                 <p class="text-xs font-ibm-plex-sans text-foreground mb-3">Pay Securely Using:</p>
                 <div class="flex justify-center">
@@ -1504,13 +2161,26 @@
             </div>
           </div>
 
-          <!-- You May Also Like -->
-          <div class="mt-16 pt-12 border-t border-[#D7C6B4]/20">
-            <h2 class="font-urbanist font-medium text-2xl md:text-3xl text-[#EEE2D4] mb-8">You May Also Like</h2>
-            <div class="grid grid-cols-2 md:grid-cols-4 gap-4 lg:gap-6">
-              ${related.map(renderProductCard).join("")}
+          <!-- Theme-Matched & Audience-Gated Recommendations -->
+          ${recommendedEntries.length > 0 ? `
+            <div class="mt-16 pt-12 border-t border-[#D7C6B4]/20">
+              <div class="flex flex-wrap items-end justify-between gap-3 mb-8">
+                <div>
+                  <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#D7C6B4]">Styled For You</span>
+                  <h2 class="font-urbanist font-medium text-2xl md:text-3xl text-[#EEE2D4]">You May Also Like</h2>
+                </div>
+                ${product.themes && product.themes.length > 0 ? `<span class="text-xs font-ibm-plex-sans text-[#D7C6B4]/85">Matched on ${escapeHtml(product.themes.slice(0, 3).join(" · "))}</span>` : ""}
+              </div>
+              <div class="grid grid-cols-2 md:grid-cols-4 gap-4 lg:gap-6">
+                ${recommendedEntries
+                  .map((entry) => {
+                    const sub = entry.matchedThemes.length > 0 ? `Matches: ${entry.matchedThemes.slice(0, 2).join(", ")}` : getCoreCategoryName(entry.product.primaryCategory);
+                    return renderProductCard(entry.product, sub);
+                  })
+                  .join("")}
+              </div>
             </div>
-          </div>
+          ` : ""}
         </div>
       </section>
     `;
@@ -1632,8 +2302,7 @@
     const subtotal = cart.reduce((sum, item) => sum + item.product.price * item.qty, 0);
     const manualCoupon = loadAppliedCoupon();
     const discountInfo = getCartDiscountSummary(subtotal, manualCoupon, cart);
-    const cartSlugs = new Set(cart.map((c) => c.product.slug));
-    const cartSuggestions = products.filter((p) => p.inStock && !cartSlugs.has(p.slug)).slice(0, 4);
+    const cartSuggestions = getCartRecommendedProducts(cart, 4);
 
     let tierBannerHtml = "";
     if (subtotal <= 499) {
@@ -1741,7 +2410,6 @@
             <div class="lg:col-span-4 bg-surface border border-border rounded-lg p-6 space-y-4">
               <h2 class="font-ibm-plex-sans font-semibold text-base text-foreground">Order Summary</h2>
 
-              <!-- Coupon Code Feature -->
               <div class="p-3.5 rounded-lg bg-[#EEE2D4] border border-border space-y-2.5">
                 <div class="flex items-center justify-between">
                   <span class="text-xs font-ibm-plex-sans font-semibold text-foreground flex items-center gap-1.5">
@@ -1813,7 +2481,7 @@
                 <a href="/products" data-link class="text-xs font-ibm-plex-sans text-[#D7C6B4] hover:text-[#EEE2D4] underline">View All</a>
               </div>
               <div class="grid grid-cols-2 md:grid-cols-4 gap-4 lg:gap-6">
-                ${cartSuggestions.map(renderProductCard).join("")}
+                ${cartSuggestions.map((p) => renderProductCard(p)).join("")}
               </div>
             </div>
           ` : ""}
@@ -1976,17 +2644,9 @@
         description: `Order ${serverOrderId}`,
         image: `${window.location.origin}/assets/eyeconic-logo.jpg`,
         order_id: rzpOrder.razorpayOrderId,
-        prefill: {
-          name,
-          email,
-          contact: phone
-        },
-        notes: {
-          eyeconic_order_id: serverOrderId
-        },
-        theme: {
-          color: "#471D1F"
-        },
+        prefill: { name, email, contact: phone },
+        notes: { eyeconic_order_id: serverOrderId },
+        theme: { color: "#471D1F" },
         modal: {
           ondismiss: () => {
             showCheckoutError("Payment cancelled. Your cart is still saved whenever you're ready.");
@@ -2017,7 +2677,6 @@
             const paymentId = verifyData.paymentId || rzpResponse.razorpay_payment_id;
             const confirmedOrderId = orderPayload.order_id || serverOrderId;
 
-            // Store only non-PII summary locally so personal customer data never lingers on shared devices
             const orders = safeJsonParseLocal(localStorage.getItem(ORDERS_STORAGE_KEY), []);
             orders.push({
               id: confirmedOrderId,
@@ -2028,6 +2687,7 @@
             localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders.slice(-10)));
             saveCart([]);
             saveAppliedCoupon("");
+            fetchLiveCatalog(true).catch(() => {});
 
             appMain.innerHTML = `
               <section class="bg-background py-16">
@@ -2146,11 +2806,96 @@
                   <a href="/products" data-link class="inline-flex px-6 py-2.5 rounded-[7px] bg-primary text-primary-foreground text-xs font-ibm-plex-sans font-semibold">Explore Collection</a>
                 </div>
               `
-              : `<div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 lg:gap-6">${savedItems.map(renderProductCard).join("")}</div>`
+              : `<div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 lg:gap-6">${savedItems.map((p) => renderProductCard(p)).join("")}</div>`
           }
         </div>
       </section>
     `;
+  }
+
+  // --- Shared Raise Query Ticket Form Component ---
+  function renderTicketFormHtml(prefix = "contact") {
+    return `
+      <form id="${prefix}SupportForm" class="space-y-3.5">
+        <div>
+          <label for="${prefix}Name" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Full Name</label>
+          <input type="text" id="${prefix}Name" required maxlength="100" placeholder="Your name" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label for="${prefix}Email" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Email Address</label>
+            <input type="email" id="${prefix}Email" required maxlength="150" placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+          </div>
+          <div>
+            <label for="${prefix}OrderId" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Order ID (Optional)</label>
+            <input type="text" id="${prefix}OrderId" maxlength="40" placeholder="e.g. EYE-A1B2C3D4E5" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label for="${prefix}Category" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Issue Type</label>
+            <select id="${prefix}Category" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              ${TICKET_ISSUE_CATEGORIES.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label for="${prefix}Subject" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Subject</label>
+            <input type="text" id="${prefix}Subject" required maxlength="160" placeholder="Short summary of your query" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+          </div>
+        </div>
+        <div>
+          <label for="${prefix}Message" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Message</label>
+          <textarea id="${prefix}Message" required rows="4" maxlength="1500" placeholder="Share your question or parcel details (for damage claims, mention unboxing video link)..." class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary"></textarea>
+        </div>
+        <div id="${prefix}FeedbackBox" class="hidden rounded-lg p-3 text-xs font-ibm-plex-sans"></div>
+        <button type="submit" id="${prefix}SubmitBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+          Submit Support Ticket
+        </button>
+      </form>
+    `;
+  }
+
+  function bindTicketForm(prefix = "contact") {
+    const form = document.getElementById(`${prefix}SupportForm`);
+    if (!form) return;
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById(`${prefix}SubmitBtn`);
+      const box = document.getElementById(`${prefix}FeedbackBox`);
+      box.classList.add("hidden");
+      btn.disabled = true;
+      btn.textContent = "Submitting...";
+
+      try {
+        const res = await fetch("/.netlify/functions/contact-submit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: document.getElementById(`${prefix}Name`).value.trim(),
+            email: document.getElementById(`${prefix}Email`).value.trim(),
+            orderId: document.getElementById(`${prefix}OrderId`).value.trim(),
+            category: document.getElementById(`${prefix}Category`).value,
+            subject: document.getElementById(`${prefix}Subject`).value.trim(),
+            message: document.getElementById(`${prefix}Message`).value.trim()
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.received) {
+          throw new Error(data.error || "Could not submit ticket right now.");
+        }
+        box.className = "rounded-lg p-3.5 text-xs font-ibm-plex-sans bg-green-50 text-green-800 border border-green-200";
+        box.innerHTML = `Ticket created! Reference ID: <strong class="font-mono">${escapeHtml(data.ticketId)}</strong>. Our team has received your query and will reply to your email shortly.`;
+        box.classList.remove("hidden");
+        e.target.reset();
+      } catch (err) {
+        box.className = "rounded-lg p-3 text-xs font-ibm-plex-sans bg-red-50 text-red-700 border border-red-200";
+        box.textContent = err.message;
+        box.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Submit Support Ticket";
+      }
+    });
   }
 
   // --- Contact & Support View (/contact) ---
@@ -2166,75 +2911,15 @@
               <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#471D1F]">Customer Care</span>
               <h1 class="font-urbanist font-semibold text-2xl sm:text-3xl text-[#32191D] mt-1">Contact Eyeconic Support</h1>
               <p class="text-xs sm:text-sm font-ibm-plex-sans text-[#6E534F] mt-1.5">
-                Need help with order tracking, dispatch, or a 24-hour unboxing damage claim? Send us a message with your Order ID below.
+                Need help with order tracking, dispatch, sizing, or a 24-hour unboxing damage claim? Raise a support ticket below and receive a Ticket ID instantly.
               </p>
             </div>
-
-            <form id="contactSupportForm" class="space-y-3.5">
-              <div>
-                <label for="contactName" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Full Name</label>
-                <input type="text" id="contactName" required maxlength="100" placeholder="Your name" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
-              </div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label for="contactEmail" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Email Address</label>
-                  <input type="email" id="contactEmail" required maxlength="150" placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
-                </div>
-                <div>
-                  <label for="contactOrderId" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Order ID (Optional)</label>
-                  <input type="text" id="contactOrderId" maxlength="40" placeholder="e.g. EYE-A1B2C3D4E5" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
-                </div>
-              </div>
-              <div>
-                <label for="contactMessage" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Message</label>
-                <textarea id="contactMessage" required rows="4" maxlength="1500" placeholder="Share your question or parcel details (for damage claims, mention unboxing video link)..." class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary"></textarea>
-              </div>
-              <div id="contactFeedbackBox" class="hidden rounded-lg p-3 text-xs font-ibm-plex-sans"></div>
-              <button type="submit" id="contactSubmitBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
-                Send Message
-              </button>
-            </form>
+            ${renderTicketFormHtml("contact")}
           </div>
         </div>
       </section>
     `;
-
-    document.getElementById("contactSupportForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const btn = document.getElementById("contactSubmitBtn");
-      const box = document.getElementById("contactFeedbackBox");
-      box.classList.add("hidden");
-      btn.disabled = true;
-      btn.textContent = "Sending...";
-
-      try {
-        const res = await fetch("/.netlify/functions/contact-submit", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: document.getElementById("contactName").value.trim(),
-            email: document.getElementById("contactEmail").value.trim(),
-            orderId: document.getElementById("contactOrderId").value.trim(),
-            message: document.getElementById("contactMessage").value.trim()
-          })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.received) {
-          throw new Error(data.error || "Could not submit message right now.");
-        }
-        box.className = "rounded-lg p-3 text-xs font-ibm-plex-sans bg-green-50 text-green-800 border border-green-200";
-        box.textContent = `Support request received (Reference: ${data.ticketId}). We will reply to your email shortly.`;
-        box.classList.remove("hidden");
-        e.target.reset();
-      } catch (err) {
-        box.className = "rounded-lg p-3 text-xs font-ibm-plex-sans bg-red-50 text-red-700 border border-red-200";
-        box.textContent = err.message;
-        box.classList.remove("hidden");
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Send Message";
-      }
-    });
+    bindTicketForm("contact");
   }
 
   function renderNotFound() {
@@ -2251,22 +2936,30 @@
     `;
   }
 
-  // --- Owner Admin Dashboard View (/admin) ---
-  async function renderAdmin() {
-    document.title = "Owner Orders Dashboard | Eyeconic";
-    setActiveNav("");
+  // --- Dual-Tab Login + Raise Query Ticket + 4-Tab Owner Admin Console (/admin) ---
+  function renderAdminUnauthenticated(initialTab = "login") {
+    let activePortalTab = initialTab === "ticket" ? "ticket" : "login";
 
-    const session = loadAdminSession();
-    if (!session) {
-      appMain.innerHTML = `
-        <section class="bg-background py-12 md:py-16">
-          <div class="max-w-md mx-auto px-4">
-            <div class="bg-[#EEE2D4] border border-border rounded-2xl p-6 sm:p-8 shadow-xl space-y-5">
-              <div class="text-center">
-                <span class="inline-block text-[10px] font-ibm-plex-sans uppercase tracking-[0.22em] text-[#471D1F] mb-1">Store Management</span>
-                <h1 class="font-urbanist font-semibold text-2xl text-[#32191D]">Owner Orders Login</h1>
-                <p class="text-xs font-ibm-plex-sans text-[#6E534F] mt-1">Sign in with your Supabase Admin email &amp; password to view customer orders.</p>
-              </div>
+    appMain.innerHTML = `
+      <section class="bg-background py-10 md:py-16">
+        <div class="max-w-lg mx-auto px-4">
+          <div class="bg-[#EEE2D4] border border-border rounded-2xl p-6 sm:p-8 shadow-xl space-y-5">
+            <div class="text-center">
+              <span class="inline-block text-[10px] font-ibm-plex-sans uppercase tracking-[0.22em] text-[#471D1F] mb-1">Eyeconic Portal</span>
+              <h1 class="font-urbanist font-semibold text-2xl text-[#32191D]">Store Access &amp; Customer Support</h1>
+            </div>
+
+            <div class="grid grid-cols-2 bg-[#D7C6B4] p-1 rounded-xl border border-border">
+              <button type="button" id="portalTabLogin" class="py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-semibold transition-all cursor-pointer">
+                <i class="fas fa-lock mr-1.5"></i> Admin Sign In
+              </button>
+              <button type="button" id="portalTabTicket" class="py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-semibold transition-all cursor-pointer">
+                <i class="fas fa-ticket-alt mr-1.5"></i> Raise a Query Ticket
+              </button>
+            </div>
+
+            <div id="portalLoginPanel" class="space-y-4">
+              <p class="text-xs font-ibm-plex-sans text-[#6E534F] text-center">Sign in with your Supabase Admin email &amp; password to manage products, orders, and support tickets.</p>
               <form id="adminLoginForm" class="space-y-3.5">
                 <div>
                   <label for="adminEmail" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Admin Email</label>
@@ -2278,208 +2971,1385 @@
                 </div>
                 <p id="adminLoginError" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
                 <button type="submit" id="adminLoginBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
-                  Sign In to Orders
+                  Sign In to Admin Console
                 </button>
               </form>
             </div>
-          </div>
-        </section>
-      `;
 
-      document.getElementById("adminLoginForm").addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const btn = document.getElementById("adminLoginBtn");
-        const errEl = document.getElementById("adminLoginError");
-        errEl.classList.add("hidden");
-        btn.disabled = true;
-        btn.textContent = "Signing In...";
-        try {
-          await supabaseAdminSignIn(
-            document.getElementById("adminEmail").value.trim(),
-            document.getElementById("adminPassword").value
-          );
-          renderAdmin();
-        } catch (err) {
-          btn.disabled = false;
-          btn.textContent = "Sign In to Orders";
-          errEl.textContent = err.message;
-          errEl.classList.remove("hidden");
-        }
-      });
+            <div id="portalTicketPanel" class="hidden space-y-4">
+              <p class="text-xs font-ibm-plex-sans text-[#6E534F] text-center">Have a question about an order, delivery, sizing, or payment? Raise a ticket without signing in.</p>
+              ${renderTicketFormHtml("portal")}
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+
+    const tabLoginBtn = document.getElementById("portalTabLogin");
+    const tabTicketBtn = document.getElementById("portalTabTicket");
+    const loginPanel = document.getElementById("portalLoginPanel");
+    const ticketPanel = document.getElementById("portalTicketPanel");
+
+    function setPortalTab(nextTab) {
+      activePortalTab = nextTab;
+      if (activePortalTab === "ticket") {
+        tabTicketBtn.className = "py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-semibold bg-primary text-primary-foreground shadow-sm transition-all cursor-pointer";
+        tabLoginBtn.className = "py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-medium text-[#471D1F] hover:text-[#32191D] transition-all cursor-pointer";
+        loginPanel.classList.add("hidden");
+        ticketPanel.classList.remove("hidden");
+      } else {
+        tabLoginBtn.className = "py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-semibold bg-primary text-primary-foreground shadow-sm transition-all cursor-pointer";
+        tabTicketBtn.className = "py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-medium text-[#471D1F] hover:text-[#32191D] transition-all cursor-pointer";
+        ticketPanel.classList.add("hidden");
+        loginPanel.classList.remove("hidden");
+      }
+    }
+
+    tabLoginBtn.addEventListener("click", () => setPortalTab("login"));
+    tabTicketBtn.addEventListener("click", () => setPortalTab("ticket"));
+    setPortalTab(activePortalTab);
+
+    bindTicketForm("portal");
+
+    document.getElementById("adminLoginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("adminLoginBtn");
+      const errEl = document.getElementById("adminLoginError");
+      errEl.classList.add("hidden");
+      btn.disabled = true;
+      btn.textContent = "Signing In...";
+      try {
+        await supabaseAdminSignIn(
+          document.getElementById("adminEmail").value.trim(),
+          document.getElementById("adminPassword").value
+        );
+        renderAdmin();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "Sign In to Admin Console";
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
+      }
+    });
+  }
+
+  async function renderAdmin(searchParams = new URLSearchParams(window.location.search)) {
+    document.title = "Admin Console | Eyeconic";
+    setActiveNav("");
+
+    const session = loadAdminSession();
+    if (!session) {
+      const requestedTab = searchParams.get("tab") === "ticket" ? "ticket" : "login";
+      renderAdminUnauthenticated(requestedTab);
       return;
     }
 
+    const openCount = adminState.tickets.filter((t) => t.status === "open").length;
+
     appMain.innerHTML = `
       <section class="bg-background py-8 md:py-12">
-        <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
-          <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+        <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12 space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#D7C6B4]">Supabase Live Sync · <span id="adminLastSyncText">Just now</span></span>
-              <h1 class="font-urbanist font-semibold text-2xl md:text-3xl text-[#EEE2D4]">Customer Orders</h1>
+              <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#D7C6B4]">Supabase Live Sync · <span id="adminLastSyncText">Syncing...</span></span>
+              <h1 class="font-urbanist font-semibold text-2xl md:text-3xl text-[#EEE2D4]">Eyeconic Admin Console</h1>
             </div>
             <div class="flex items-center gap-2.5">
               <button type="button" id="adminRefreshBtn" class="px-4 py-2 rounded-full bg-[#EEE2D4]/15 border border-[#B09D8F]/45 text-[#EEE2D4] hover:bg-[#EEE2D4] hover:text-[#32191D] text-xs font-ibm-plex-sans font-medium cursor-pointer transition-colors">
-                <i class="fas fa-sync-alt mr-1.5"></i> Refresh Orders
+                <i class="fas fa-sync-alt mr-1.5"></i> Sync All
               </button>
               <button type="button" id="adminLogoutBtn" class="px-4 py-2 rounded-full bg-[#EEE2D4] text-[#32191D] hover:bg-[#D7C6B4] text-xs font-ibm-plex-sans font-semibold cursor-pointer transition-colors">
                 Sign Out
               </button>
             </div>
           </div>
-          <div id="adminOrdersContent" class="rounded-xl bg-[#D7C6B4] border border-border p-6 text-sm font-ibm-plex-sans text-[#32191D]">
-            Loading live orders from Supabase...
+
+          <!-- 4 Admin Console Tabs -->
+          <div class="flex flex-wrap gap-2 border-b border-[#B09D8F]/30 pb-3" id="adminTabsBar">
+            <button type="button" data-admin-tab="inventory" class="px-4 py-2 rounded-full text-xs font-ibm-plex-sans font-semibold cursor-pointer transition-colors">
+              <i class="fas fa-boxes mr-1.5"></i> Inventory
+            </button>
+            <button type="button" data-admin-tab="orders" class="px-4 py-2 rounded-full text-xs font-ibm-plex-sans font-semibold cursor-pointer transition-colors">
+              <i class="fas fa-shipping-fast mr-1.5"></i> Orders &amp; Tracking
+            </button>
+            <button type="button" data-admin-tab="tickets" class="px-4 py-2 rounded-full text-xs font-ibm-plex-sans font-semibold cursor-pointer transition-colors">
+              <i class="fas fa-inbox mr-1.5"></i> Support Tickets <span id="adminTicketsOpenBadge" class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-red-600 text-white ${openCount > 0 ? "" : "hidden"}">${openCount}</span>
+            </button>
+            <button type="button" data-admin-tab="rec-lab" class="px-4 py-2 rounded-full text-xs font-ibm-plex-sans font-semibold cursor-pointer transition-colors">
+              <i class="fas fa-magic mr-1.5"></i> Rec Lab
+            </button>
+          </div>
+
+          <div id="adminTabContent" class="rounded-xl bg-[#D7C6B4] border border-border p-4 sm:p-6 text-sm font-ibm-plex-sans text-[#32191D]">
+            Loading live data from Supabase...
           </div>
         </div>
       </section>
+      <div id="adminModalHost"></div>
     `;
 
-    const syncLabelEl = document.getElementById("adminLastSyncText");
-    if (syncLabelEl) {
-      syncLabelEl.textContent = `Synced at ${new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+    function updateTabButtons() {
+      document.querySelectorAll("[data-admin-tab]").forEach((btn) => {
+        const isActive = btn.dataset.adminTab === adminState.activeTab;
+        btn.className = `px-4 py-2 rounded-full text-xs font-ibm-plex-sans font-semibold cursor-pointer transition-colors ${isActive ? "bg-[#EEE2D4] text-[#32191D] shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/35 hover:bg-[#EEE2D4]/20"}`;
+      });
     }
 
-    if (window._eyeconicAdminTimer) {
-      clearInterval(window._eyeconicAdminTimer);
+    function updateOpenTicketBadge() {
+      const count = adminState.tickets.filter((t) => t.status === "open").length;
+      const badge = document.getElementById("adminTicketsOpenBadge");
+      if (!badge) return;
+      badge.textContent = count;
+      if (count > 0) badge.classList.remove("hidden");
+      else badge.classList.add("hidden");
     }
-    window._eyeconicAdminTimer = setInterval(() => {
-      const stillOnAdmin = window.location.pathname.replace(/\/+$/, "") === "/admin";
-      const activeTag = document.activeElement ? document.activeElement.tagName : "";
-      if (stillOnAdmin && loadAdminSession() && activeTag !== "INPUT" && activeTag !== "SELECT") {
-        renderAdmin();
-      } else if (!stillOnAdmin) {
-        clearInterval(window._eyeconicAdminTimer);
-        window._eyeconicAdminTimer = null;
+
+    async function loadAllAdminData() {
+      const syncLabel = document.getElementById("adminLastSyncText");
+      try {
+        const [prodRows, orderRows, ticketRows] = await Promise.all([
+          supabaseAdminFetchProducts(session.access_token),
+          supabaseAdminFetchOrders(session.access_token),
+          supabaseAdminFetchTickets(session.access_token)
+        ]);
+        adminState.products = prodRows;
+        adminState.orders = orderRows;
+        adminState.tickets = ticketRows;
+        if (!adminState.selectedTicketId && ticketRows.length > 0) {
+          adminState.selectedTicketId = ticketRows[0].id;
+        }
+        if (!adminState.recPreviewSlug && prodRows.length > 0) {
+          adminState.recPreviewSlug = prodRows[0].slug;
+        }
+        updateOpenTicketBadge();
+        if (syncLabel) {
+          syncLabel.textContent = `Synced at ${new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+        }
+      } catch (err) {
+        if (err.message.includes("Session expired")) {
+          renderAdminUnauthenticated("login");
+          throw err;
+        }
+        throw err;
       }
-    }, 15000);
+    }
 
-    document.getElementById("adminRefreshBtn").addEventListener("click", renderAdmin);
+    // --- Tab 1: Inventory Manager ---
+    function renderInventoryTab() {
+      const container = document.getElementById("adminTabContent");
+      if (!container) return;
+
+      const allProds = adminState.products;
+      const activeCount = allProds.filter((p) => p.isActive).length;
+      const lowStockCount = allProds.filter((p) => p.stock > 0 && p.stock <= 5).length;
+      const outStockCount = allProds.filter((p) => p.stock === 0).length;
+
+      const filtered = allProds.filter((p) => {
+        if (adminState.invSearch) {
+          const q = adminState.invSearch.toLowerCase();
+          if (!p.name.toLowerCase().includes(q) && !p.slug.toLowerCase().includes(q)) return false;
+        }
+        if (adminState.invCategory !== "all" && p.primaryCategory !== adminState.invCategory) return false;
+        if (adminState.invAudience !== "all") {
+          if (adminState.invAudience === "unisex" && p.audience !== "unisex") return false;
+          if (adminState.invAudience === "men" && !matchesAudience(p, "men")) return false;
+          if (adminState.invAudience === "women" && !matchesAudience(p, "women")) return false;
+        }
+        if (adminState.invTheme !== "all") {
+          const hasTheme = (p.themes || []).some((t) => t.toLowerCase() === adminState.invTheme.toLowerCase());
+          if (!hasTheme) return false;
+        }
+        if (adminState.invStockFilter === "in" && p.stock <= 5) return false;
+        if (adminState.invStockFilter === "low" && (p.stock === 0 || p.stock > 5)) return false;
+        if (adminState.invStockFilter === "out" && p.stock !== 0) return false;
+        return true;
+      });
+
+      container.innerHTML = `
+        <div class="space-y-5">
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
+              <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Total Products</p>
+              <p class="text-2xl font-bold text-[#32191D] mt-1">${allProds.length}</p>
+            </div>
+            <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
+              <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Active Listings</p>
+              <p class="text-2xl font-bold text-green-700 mt-1">${activeCount}</p>
+            </div>
+            <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
+              <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Low Stock (&le; 5)</p>
+              <p class="text-2xl font-bold text-amber-700 mt-1">${lowStockCount}</p>
+            </div>
+            <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
+              <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Out of Stock</p>
+              <p class="text-2xl font-bold text-red-700 mt-1">${outStockCount}</p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-[#EEE2D4] border border-border rounded-xl p-4">
+            <div class="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+              <input type="text" id="invSearchInput" value="${escapeHtml(adminState.invSearch)}" placeholder="Search product name or slug..." class="px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-xs text-[#32191D] min-w-[200px] flex-1">
+              <select id="invCatFilter" class="px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
+                <option value="all">All Categories</option>
+                ${coreCategories.map((c) => `<option value="${escapeHtml(c.slug)}" ${adminState.invCategory === c.slug ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
+              </select>
+              <select id="invAudFilter" class="px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
+                <option value="all" ${adminState.invAudience === "all" ? "selected" : ""}>All Audiences</option>
+                <option value="men" ${adminState.invAudience === "men" ? "selected" : ""}>Men (incl. Unisex)</option>
+                <option value="women" ${adminState.invAudience === "women" ? "selected" : ""}>Women (incl. Unisex)</option>
+                <option value="unisex" ${adminState.invAudience === "unisex" ? "selected" : ""}>Unisex Only</option>
+              </select>
+              <select id="invThemeFilter" class="px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
+                <option value="all">All Themes</option>
+                ${STORE_THEMES.map((t) => `<option value="${escapeHtml(t)}" ${adminState.invTheme === t ? "selected" : ""}>${escapeHtml(t)}</option>`).join("")}
+              </select>
+              <select id="invStockFilter" class="px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
+                <option value="all" ${adminState.invStockFilter === "all" ? "selected" : ""}>All Stock Levels</option>
+                <option value="in" ${adminState.invStockFilter === "in" ? "selected" : ""}>Healthy (&gt; 5)</option>
+                <option value="low" ${adminState.invStockFilter === "low" ? "selected" : ""}>Low Stock (&le; 5)</option>
+                <option value="out" ${adminState.invStockFilter === "out" ? "selected" : ""}>Out of Stock (0)</option>
+              </select>
+            </div>
+            <button type="button" id="invAddProductBtn" class="px-4 py-2.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer whitespace-nowrap shadow-sm">
+              <i class="fas fa-plus mr-1.5"></i> Add Product
+            </button>
+          </div>
+
+          <p class="text-xs text-[#471D1F]">Showing ${filtered.length} of ${allProds.length} products</p>
+
+          ${
+            filtered.length === 0
+              ? `<div class="rounded-xl bg-[#EEE2D4] border border-border p-10 text-center text-xs text-[#6E534F]">No products match your current filters.</div>`
+              : `<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  ${filtered
+                    .map((p) => {
+                      const stockColor = p.stock === 0 ? "text-red-700 bg-red-50 border-red-200" : p.stock <= 5 ? "text-amber-800 bg-amber-50 border-amber-200" : "text-green-800 bg-green-50 border-green-200";
+                      return `
+                        <div class="rounded-xl bg-[#EEE2D4] border border-border p-4 flex flex-col gap-3 ${p.isActive ? "" : "opacity-75"}" data-inv-card="${escapeHtml(p.id)}">
+                          <div class="flex gap-3">
+                            <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" class="w-20 h-24 rounded-lg object-cover bg-[#E4D5C5] border border-border shrink-0">
+                            <div class="min-w-0 flex-1 space-y-1">
+                              <div class="flex items-start justify-between gap-2">
+                                <h3 class="font-semibold text-sm text-[#32191D] line-clamp-2 leading-snug">${escapeHtml(p.name)}</h3>
+                                ${!p.isActive ? `<span class="shrink-0 px-1.5 py-0.5 rounded bg-gray-200 text-gray-700 text-[10px] font-semibold uppercase">Hidden</span>` : ""}
+                              </div>
+                              <p class="text-[11px] font-mono text-[#6E534F] truncate">${escapeHtml(p.slug)}</p>
+                              <div class="flex flex-wrap gap-1 pt-0.5">
+                                <span class="px-2 py-0.5 rounded bg-[#D7C6B4] text-[10px] font-semibold text-[#32191D]">${escapeHtml(getCoreCategoryName(p.primaryCategory))}</span>
+                                <span class="px-2 py-0.5 rounded bg-primary/10 text-[10px] font-semibold text-[#471D1F]">${escapeHtml(getAudienceLabel(p.audience))}</span>
+                                <span class="px-2 py-0.5 rounded bg-white border border-border text-[10px] font-semibold text-[#32191D]">₹${formatINR(p.price)}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div class="flex flex-wrap gap-1">
+                            ${(p.themes || []).map((t) => `<span class="px-2 py-0.5 rounded-full bg-[#FAF5EF] border border-border text-[10px] text-[#471D1F]">${escapeHtml(t)}</span>`).join("")}
+                            ${p.extraCategories.map((ec) => `<span class="px-2 py-0.5 rounded-full bg-[#471D1F] text-[#EEE2D4] text-[10px]">${escapeHtml(ec)}</span>`).join("")}
+                          </div>
+
+                          <div class="mt-auto pt-3 border-t border-border/70 flex flex-wrap items-center justify-between gap-2">
+                            <div class="inline-flex items-center gap-1.5">
+                              <button type="button" data-inv-stock-delta="-1" data-inv-id="${escapeHtml(p.id)}" class="w-7 h-7 rounded border border-border bg-[#FAF5EF] hover:bg-[#D7C6B4] font-bold text-xs cursor-pointer" ${p.stock <= 0 ? "disabled" : ""}>−</button>
+                              <span class="px-2.5 py-1 rounded border text-[11px] font-semibold ${stockColor}" data-inv-stock-val="${escapeHtml(p.id)}">Stock: ${p.stock}</span>
+                              <button type="button" data-inv-stock-delta="1" data-inv-id="${escapeHtml(p.id)}" class="w-7 h-7 rounded border border-border bg-[#FAF5EF] hover:bg-[#D7C6B4] font-bold text-xs cursor-pointer">+</button>
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                              <button type="button" data-inv-edit="${escapeHtml(p.id)}" class="px-3 py-1.5 rounded bg-[#FAF5EF] border border-border hover:bg-[#D7C6B4] text-xs font-medium text-[#32191D] cursor-pointer">
+                                <i class="fas fa-edit mr-1"></i> Edit
+                              </button>
+                              <button type="button" data-inv-delete="${escapeHtml(p.id)}" class="px-2.5 py-1.5 rounded border border-red-300 bg-red-50 hover:bg-red-600 text-red-700 hover:text-white text-xs font-medium cursor-pointer transition-colors">
+                                <i class="fas fa-trash-alt"></i>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>`
+          }
+        </div>
+      `;
+
+      document.getElementById("invSearchInput").addEventListener("input", (e) => {
+        adminState.invSearch = e.target.value;
+        renderInventoryTab();
+        const input = document.getElementById("invSearchInput");
+        if (input) {
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+      });
+      document.getElementById("invCatFilter").addEventListener("change", (e) => {
+        adminState.invCategory = e.target.value;
+        renderInventoryTab();
+      });
+      document.getElementById("invAudFilter").addEventListener("change", (e) => {
+        adminState.invAudience = e.target.value;
+        renderInventoryTab();
+      });
+      document.getElementById("invThemeFilter").addEventListener("change", (e) => {
+        adminState.invTheme = e.target.value;
+        renderInventoryTab();
+      });
+      document.getElementById("invStockFilter").addEventListener("change", (e) => {
+        adminState.invStockFilter = e.target.value;
+        renderInventoryTab();
+      });
+      document.getElementById("invAddProductBtn").addEventListener("click", () => openProductModal(null));
+
+      container.querySelectorAll("[data-inv-stock-delta]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const prodId = btn.dataset.invId;
+          const delta = Number(btn.dataset.invStockDelta);
+          const prod = adminState.products.find((x) => x.id === prodId);
+          if (!prod) return;
+          const nextStock = Math.max(0, prod.stock + delta);
+          btn.disabled = true;
+          try {
+            await supabaseAdminPatchProduct(session.access_token, prod.id, { stock: nextStock });
+            prod.stock = nextStock;
+            prod.qty = nextStock;
+            prod.inStock = nextStock > 0;
+            renderInventoryTab();
+            fetchLiveCatalog(true).catch(() => {});
+            showToast(`Updated stock for "${prod.name}" to ${nextStock}`);
+          } catch (err) {
+            showToast(err.message);
+            btn.disabled = false;
+          }
+        });
+      });
+
+      container.querySelectorAll("[data-inv-edit]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const prod = adminState.products.find((x) => x.id === btn.dataset.invEdit);
+          if (prod) openProductModal(prod);
+        });
+      });
+
+      container.querySelectorAll("[data-inv-delete]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const prod = adminState.products.find((x) => x.id === btn.dataset.invDelete);
+          if (!prod) return;
+          if (!window.confirm(`Delete "${prod.name}" permanently from Supabase and Storage?`)) return;
+          btn.disabled = true;
+          try {
+            await supabaseAdminDeleteProduct(session.access_token, prod);
+            adminState.products = adminState.products.filter((x) => x.id !== prod.id);
+            renderInventoryTab();
+            fetchLiveCatalog(true).catch(() => {});
+            showToast(`Deleted "${prod.name}"`);
+          } catch (err) {
+            showToast(err.message);
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+
+    // --- Add / Edit Product Modal ---
+    function openProductModal(product) {
+      const host = document.getElementById("adminModalHost");
+      if (!host) return;
+      const isEdit = Boolean(product);
+      const modalImages = isEdit ? [...(product.images || [])] : [];
+      const selectedThemes = new Set(isEdit ? product.themes || [] : ["Everyday"]);
+      const selectedExtras = new Set(isEdit ? product.extraCategories || [] : []);
+      const pendingDeleteUrls = [];
+
+      host.innerHTML = `
+        <div id="productModalBackdrop" class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div class="bg-[#EEE2D4] border border-border rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden my-auto">
+            <div class="flex items-center justify-between px-6 py-4 bg-[#D7C6B4] border-b border-border">
+              <h2 class="font-urbanist font-semibold text-lg text-[#32191D]">${isEdit ? `Edit Product: ${escapeHtml(product.name)}` : "Add New Product"}</h2>
+              <button type="button" id="closeProductModalBtn" class="p-1.5 text-[#471D1F] hover:text-[#32191D] cursor-pointer">
+                <i class="fas fa-times text-base"></i>
+              </button>
+            </div>
+
+            <form id="productCrudForm" class="p-6 space-y-4 overflow-y-auto text-xs font-ibm-plex-sans">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label class="block font-semibold text-[#32191D] mb-1">Product Name *</label>
+                  <input type="text" id="prodNameInput" required value="${escapeHtml(isEdit ? product.name : "")}" placeholder="e.g. Celestial Gold Ring" class="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-[#32191D]">
+                </div>
+                <div>
+                  <label class="block font-semibold text-[#32191D] mb-1">Slug *</label>
+                  <input type="text" id="prodSlugInput" required value="${escapeHtml(isEdit ? product.slug : "")}" placeholder="celestial-gold-ring" class="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-[#32191D] font-mono">
+                </div>
+              </div>
+
+              <div class="grid grid-cols-3 gap-3">
+                <div>
+                  <label class="block font-semibold text-[#32191D] mb-1">Price (₹) *</label>
+                  <input type="number" id="prodPriceInput" required min="1" step="0.01" value="${isEdit ? product.price : ""}" class="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-[#32191D]">
+                </div>
+                <div>
+                  <label class="block font-semibold text-[#32191D] mb-1">Original Price (₹)</label>
+                  <input type="number" id="prodOrigPriceInput" min="0" step="0.01" value="${isEdit && product.originalPrice ? product.originalPrice : ""}" placeholder="Optional MRP" class="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-[#32191D]">
+                </div>
+                <div>
+                  <label class="block font-semibold text-[#32191D] mb-1">Stock Qty *</label>
+                  <input type="number" id="prodStockInput" required min="0" step="1" value="${isEdit ? product.stock : 10}" class="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-[#32191D]">
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label class="block font-semibold text-[#32191D] mb-1">Primary Category (1 Mandatory) *</label>
+                  <select id="prodPrimaryCatSelect" required class="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-[#32191D]">
+                    ${coreCategories.map((c) => `<option value="${escapeHtml(c.slug)}" ${isEdit && product.primaryCategory === c.slug ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
+                  </select>
+                </div>
+                <div>
+                  <label class="block font-semibold text-[#32191D] mb-1">Audience (1 Mandatory) *</label>
+                  <div class="grid grid-cols-3 gap-2">
+                    ${["women", "men", "unisex"]
+                      .map(
+                        (aud) => `
+                          <label class="flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg border border-border bg-[#FAF5EF] cursor-pointer">
+                            <input type="radio" name="prodAudience" value="${aud}" ${(isEdit ? product.audience === aud : aud === "women") ? "checked" : ""} class="accent-primary">
+                            <span class="font-medium">${getAudienceLabel(aud)}</span>
+                          </label>
+                        `
+                      )
+                      .join("")}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label class="block font-semibold text-[#32191D] mb-1.5">Themes (Multi-Select for Recommendations)</label>
+                <div id="prodThemesWrap" class="flex flex-wrap gap-1.5">
+                  ${STORE_THEMES.map(
+                    (t) => `<button type="button" data-modal-theme="${escapeHtml(t)}" class="px-2.5 py-1 rounded-full border text-[11px] font-medium cursor-pointer transition-colors">${escapeHtml(t)}</button>`
+                  ).join("")}
+                </div>
+              </div>
+
+              <div>
+                <label class="block font-semibold text-[#32191D] mb-1.5">Optional Extra Collections</label>
+                <div id="prodExtrasWrap" class="flex flex-wrap gap-1.5">
+                  ${EXTRA_COLLECTION_OPTIONS.map(
+                    (ec) => `<button type="button" data-modal-extra="${escapeHtml(ec.slug)}" class="px-2.5 py-1 rounded-full border text-[11px] font-medium cursor-pointer transition-colors">${escapeHtml(ec.label)}</button>`
+                  ).join("")}
+                </div>
+              </div>
+
+              <div>
+                <label class="block font-semibold text-[#32191D] mb-1">Description</label>
+                <textarea id="prodDescInput" rows="2" class="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-[#32191D]">${escapeHtml(isEdit ? product.description : "")}</textarea>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label class="block font-semibold text-[#32191D] mb-1">Material</label>
+                  <input type="text" id="prodMaterialInput" value="${escapeHtml(isEdit ? product.material : "")}" placeholder="e.g. 316L Stainless Steel" class="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-[#32191D]">
+                </div>
+                <div>
+                  <label class="block font-semibold text-[#32191D] mb-1">Sizing / Fit</label>
+                  <input type="text" id="prodSizingInput" value="${escapeHtml(isEdit ? product.sizing : "")}" placeholder="e.g. Adjustable Free Size" class="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-[#32191D]">
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-5 pt-1">
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" id="prodIsNewInput" ${isEdit && product.isNew ? "checked" : ""} class="accent-primary">
+                  <span class="font-medium text-[#32191D]">Mark as NEW Arrival</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" id="prodIsActiveInput" ${!isEdit || product.isActive ? "checked" : ""} class="accent-primary">
+                  <span class="font-medium text-[#32191D]">Active on Storefront</span>
+                </label>
+              </div>
+
+              <!-- Multi-Image Uploader -->
+              <div class="rounded-xl bg-[#FAF5EF] border border-border p-3.5 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p class="font-semibold text-[#32191D]">Product Images (Cover = First Image)</p>
+                    <p class="text-[11px] text-[#6E534F]">Upload JPG, PNG, or WebP (&le; 2 MB each) to Supabase Storage, or paste an HTTPS URL.</p>
+                  </div>
+                  <label class="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold cursor-pointer">
+                    <i class="fas fa-upload mr-1"></i> Upload Images
+                    <input type="file" id="prodImageFilesInput" multiple accept="image/jpeg,image/png,image/webp" class="hidden">
+                  </label>
+                </div>
+
+                <div class="flex gap-2">
+                  <input type="url" id="prodImageUrlAddInput" placeholder="https://... (optional direct image URL)" class="flex-1 px-3 py-1.5 rounded bg-white border border-border text-xs text-[#32191D]">
+                  <button type="button" id="prodImageUrlAddBtn" class="px-3 py-1.5 rounded bg-[#D7C6B4] border border-border font-semibold hover:bg-surface-hover cursor-pointer">Add URL</button>
+                </div>
+
+                <p id="prodImageUploadStatus" class="hidden text-[11px] text-[#471D1F] font-medium"></p>
+                <div id="prodImagePreviews" class="grid grid-cols-3 sm:grid-cols-4 gap-2.5"></div>
+              </div>
+
+              <p id="prodModalError" class="hidden text-xs text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
+
+              <div class="flex items-center justify-end gap-2.5 pt-2 border-t border-border">
+                <button type="button" id="cancelProductModalBtn" class="px-4 py-2 rounded-lg border border-border bg-white text-[#32191D] font-semibold cursor-pointer">Cancel</button>
+                <button type="submit" id="saveProductModalBtn" class="px-5 py-2 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold cursor-pointer">
+                  ${isEdit ? "Save Changes" : "Create Product"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+
+      const nameInput = document.getElementById("prodNameInput");
+      const slugInput = document.getElementById("prodSlugInput");
+      let slugManuallyEdited = isEdit;
+      nameInput.addEventListener("input", () => {
+        if (!slugManuallyEdited) {
+          slugInput.value = slugifyName(nameInput.value);
+        }
+      });
+      slugInput.addEventListener("input", () => {
+        slugManuallyEdited = true;
+      });
+
+      function renderModalPills() {
+        document.querySelectorAll("[data-modal-theme]").forEach((btn) => {
+          const on = selectedThemes.has(btn.dataset.modalTheme);
+          btn.className = `px-2.5 py-1 rounded-full border text-[11px] font-medium cursor-pointer transition-colors ${on ? "bg-primary text-primary-foreground border-primary" : "bg-[#FAF5EF] text-[#32191D] border-border hover:border-primary"}`;
+        });
+        document.querySelectorAll("[data-modal-extra]").forEach((btn) => {
+          const on = selectedExtras.has(btn.dataset.modalExtra);
+          btn.className = `px-2.5 py-1 rounded-full border text-[11px] font-medium cursor-pointer transition-colors ${on ? "bg-[#32191D] text-[#EEE2D4] border-[#32191D]" : "bg-[#FAF5EF] text-[#32191D] border-border hover:border-primary"}`;
+        });
+      }
+
+      document.querySelectorAll("[data-modal-theme]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const val = btn.dataset.modalTheme;
+          if (selectedThemes.has(val)) selectedThemes.delete(val);
+          else selectedThemes.add(val);
+          renderModalPills();
+        });
+      });
+
+      document.querySelectorAll("[data-modal-extra]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const val = btn.dataset.modalExtra;
+          if (selectedExtras.has(val)) selectedExtras.delete(val);
+          else selectedExtras.add(val);
+          renderModalPills();
+        });
+      });
+      renderModalPills();
+
+      function renderImagePreviews() {
+        const previewHost = document.getElementById("prodImagePreviews");
+        if (!previewHost) return;
+        if (modalImages.length === 0) {
+          previewHost.innerHTML = `<div class="col-span-full py-4 text-center text-[11px] text-[#6E534F] border border-dashed border-border rounded-lg">No images added yet. Upload at least 1 product photo.</div>`;
+          return;
+        }
+        previewHost.innerHTML = modalImages
+          .map(
+            (url, idx) => `
+              <div class="relative rounded-lg overflow-hidden border ${idx === 0 ? "border-primary ring-2 ring-primary/40" : "border-border"} bg-white">
+                <img src="${escapeHtml(url)}" alt="Preview ${idx + 1}" class="w-full h-24 object-cover">
+                ${idx === 0 ? `<span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-primary text-primary-foreground text-[9px] font-bold uppercase">Cover</span>` : ""}
+                <div class="flex items-center justify-between gap-1 p-1 bg-[#EEE2D4] border-t border-border">
+                  ${idx !== 0 ? `<button type="button" data-img-cover="${idx}" class="text-[10px] font-semibold text-primary hover:underline cursor-pointer">Set Cover</button>` : `<span class="text-[10px] text-[#6E534F]">Primary</span>`}
+                  <button type="button" data-img-remove="${idx}" class="text-[10px] font-semibold text-red-700 hover:underline cursor-pointer">Remove</button>
+                </div>
+              </div>
+            `
+          )
+          .join("");
+
+        previewHost.querySelectorAll("[data-img-cover]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.dataset.imgCover);
+            if (idx > 0 && idx < modalImages.length) {
+              const [chosen] = modalImages.splice(idx, 1);
+              modalImages.unshift(chosen);
+              renderImagePreviews();
+            }
+          });
+        });
+
+        previewHost.querySelectorAll("[data-img-remove]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.dataset.imgRemove);
+            const [removedUrl] = modalImages.splice(idx, 1);
+            if (removedUrl && extractStorageObjectPath(removedUrl)) {
+              pendingDeleteUrls.push(removedUrl);
+            }
+            renderImagePreviews();
+          });
+        });
+      }
+      renderImagePreviews();
+
+      document.getElementById("prodImageFilesInput").addEventListener("change", async (e) => {
+        const files = Array.from(e.target.files || []);
+        if (files.length === 0) return;
+        const statusEl = document.getElementById("prodImageUploadStatus");
+        statusEl.textContent = `Uploading ${files.length} image(s) to Supabase Storage...`;
+        statusEl.classList.remove("hidden");
+
+        try {
+          for (const file of files) {
+            const url = await supabaseAdminUploadProductImage(
+              session.access_token,
+              file,
+              slugInput.value.trim() || nameInput.value.trim() || "product"
+            );
+            modalImages.push(url);
+          }
+          renderImagePreviews();
+          statusEl.textContent = `Uploaded ${files.length} image(s) successfully.`;
+        } catch (err) {
+          statusEl.textContent = err.message;
+        } finally {
+          e.target.value = "";
+        }
+      });
+
+      document.getElementById("prodImageUrlAddBtn").addEventListener("click", () => {
+        const urlInput = document.getElementById("prodImageUrlAddInput");
+        const val = urlInput.value.trim();
+        if (!val) return;
+        const safe = sanitizeImageUrl(val);
+        if (safe === "/assets/eyeconic-logo.jpg" && !val.startsWith("/assets/eyeconic-logo.jpg")) {
+          showToast("Please enter a valid https:// image URL.");
+          return;
+        }
+        modalImages.push(safe);
+        urlInput.value = "";
+        renderImagePreviews();
+      });
+
+      function closeModal() {
+        host.innerHTML = "";
+      }
+
+      document.getElementById("closeProductModalBtn").addEventListener("click", closeModal);
+      document.getElementById("cancelProductModalBtn").addEventListener("click", closeModal);
+
+      document.getElementById("productCrudForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const errBox = document.getElementById("prodModalError");
+        const saveBtn = document.getElementById("saveProductModalBtn");
+        errBox.classList.add("hidden");
+
+        const name = nameInput.value.trim();
+        const slug = slugifyName(slugInput.value.trim() || name);
+        const price = Number(document.getElementById("prodPriceInput").value);
+        const origRaw = document.getElementById("prodOrigPriceInput").value.trim();
+        const original_price = origRaw && Number(origRaw) > price ? Number(origRaw) : null;
+        const stock = Math.max(0, Math.floor(Number(document.getElementById("prodStockInput").value)));
+        const primary_category = document.getElementById("prodPrimaryCatSelect").value;
+        const audienceEl = document.querySelector('input[name="prodAudience"]:checked');
+        const audience = audienceEl ? audienceEl.value : "women";
+
+        if (!name || !slug || !Number.isFinite(price) || price <= 0) {
+          errBox.textContent = "Please provide a valid name, slug, and positive price.";
+          errBox.classList.remove("hidden");
+          return;
+        }
+        if (modalImages.length === 0) {
+          errBox.textContent = "Please upload or add at least one product image.";
+          errBox.classList.remove("hidden");
+          return;
+        }
+
+        const payload = {
+          slug,
+          name,
+          description: document.getElementById("prodDescInput").value.trim(),
+          price,
+          original_price,
+          stock,
+          primary_category,
+          extra_categories: Array.from(selectedExtras),
+          audience,
+          themes: Array.from(selectedThemes),
+          images: modalImages,
+          material: document.getElementById("prodMaterialInput").value.trim(),
+          sizing: document.getElementById("prodSizingInput").value.trim(),
+          is_new: document.getElementById("prodIsNewInput").checked,
+          is_active: document.getElementById("prodIsActiveInput").checked
+        };
+
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving...";
+        try {
+          const saved = await supabaseAdminSaveProduct(session.access_token, payload, isEdit ? product.id : null);
+          for (const remUrl of pendingDeleteUrls) {
+            await supabaseAdminDeleteStorageImage(session.access_token, remUrl);
+          }
+          if (saved) {
+            if (isEdit) {
+              adminState.products = adminState.products.map((p) => (p.id === saved.id ? saved : p));
+            } else {
+              adminState.products.unshift(saved);
+            }
+          } else {
+            adminState.products = await supabaseAdminFetchProducts(session.access_token);
+          }
+          closeModal();
+          renderInventoryTab();
+          fetchLiveCatalog(true).catch(() => {});
+          showToast(isEdit ? `Updated "${name}"` : `Created "${name}"`);
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.classList.remove("hidden");
+          saveBtn.disabled = false;
+          saveBtn.textContent = isEdit ? "Save Changes" : "Create Product";
+        }
+      });
+    }
+
+    // --- Tab 2: Orders & Tracking ---
+    function renderOrdersTab() {
+      const container = document.getElementById("adminTabContent");
+      if (!container) return;
+
+      const orders = adminState.orders;
+      const totalRevenue = orders.reduce((sum, o) => sum + Number(o.total || 0), 0);
+      const preparingCount = orders.filter((o) => {
+        const st = String(o.status || "").toLowerCase();
+        return st.includes("preparing") || st.includes("confirmed");
+      }).length;
+      const shippedCount = orders.filter((o) => {
+        const st = String(o.status || "").toLowerCase();
+        return st.includes("shipped") || st.includes("delivered");
+      }).length;
+
+      const filteredOrders = orders.filter((o) => {
+        if (adminState.orderSearch) {
+          const q = adminState.orderSearch.toLowerCase();
+          const match =
+            String(o.order_id || "").toLowerCase().includes(q) ||
+            String(o.customer_name || "").toLowerCase().includes(q) ||
+            String(o.email || "").toLowerCase().includes(q) ||
+            String(o.phone || "").toLowerCase().includes(q) ||
+            String(o.tracking_id || "").toLowerCase().includes(q);
+          if (!match) return false;
+        }
+        const st = String(o.status || "").toLowerCase();
+        if (adminState.orderStatusFilter === "preparing" && !(st.includes("preparing") || st.includes("confirmed"))) return false;
+        if (adminState.orderStatusFilter === "packed" && !st.includes("packed")) return false;
+        if (adminState.orderStatusFilter === "shipped" && !st.includes("shipped")) return false;
+        if (adminState.orderStatusFilter === "delivered" && !st.includes("delivered")) return false;
+        if (adminState.orderStatusFilter === "cancelled" && !st.includes("cancelled")) return false;
+        return true;
+      });
+
+      const statusFilters = [
+        { key: "all", label: "All" },
+        { key: "preparing", label: "Preparing / Confirmed" },
+        { key: "packed", label: "Packed" },
+        { key: "shipped", label: "Shipped" },
+        { key: "delivered", label: "Delivered" },
+        { key: "cancelled", label: "Cancelled" }
+      ];
+
+      container.innerHTML = `
+        <div class="space-y-5">
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
+              <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Total Orders</p>
+              <p class="text-2xl font-bold text-[#32191D] mt-1">${orders.length}</p>
+            </div>
+            <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
+              <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Total Sales</p>
+              <p class="text-2xl font-bold text-[#471D1F] mt-1">₹${formatINR(totalRevenue)}</p>
+            </div>
+            <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
+              <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Preparing Dispatch</p>
+              <p class="text-2xl font-bold text-amber-700 mt-1">${preparingCount}</p>
+            </div>
+            <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
+              <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Shipped / Delivered</p>
+              <p class="text-2xl font-bold text-green-700 mt-1">${shippedCount}</p>
+            </div>
+          </div>
+
+          <div class="bg-[#EEE2D4] border border-border rounded-xl p-4 space-y-3">
+            <input type="text" id="orderSearchInput" value="${escapeHtml(adminState.orderSearch)}" placeholder="Search by Order ID, Customer Name, Email, Phone, or Tracking ID..." class="w-full px-3.5 py-2 rounded-lg bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
+            <div class="flex flex-wrap gap-1.5">
+              ${statusFilters
+                .map(
+                  (sf) =>
+                    `<button type="button" data-order-status-filter="${sf.key}" class="px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer transition-colors ${adminState.orderStatusFilter === sf.key ? "bg-primary text-primary-foreground font-semibold" : "bg-[#FAF5EF] text-[#32191D] border border-border hover:bg-[#D7C6B4]"}">${sf.label}</button>`
+                )
+                .join("")}
+            </div>
+          </div>
+
+          ${
+            filteredOrders.length === 0
+              ? `<p class="text-center py-10 text-[#471D1F] bg-[#EEE2D4] rounded-xl border border-border">No matching orders found.</p>`
+              : `<div class="space-y-4">
+                  ${filteredOrders
+                    .map((order) => {
+                      const itemsList = Array.isArray(order.items) ? order.items : [];
+                      const dateStr = order.created_at ? new Date(order.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "";
+                      const statusList = ORDER_STATUS_OPTIONS.includes(order.status) ? ORDER_STATUS_OPTIONS : [order.status, ...ORDER_STATUS_OPTIONS].filter(Boolean);
+                      return `
+                        <div class="rounded-xl bg-[#EEE2D4] border border-border p-5 space-y-3" data-admin-order-row="${escapeHtml(order.id)}">
+                          <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border/70 pb-3">
+                            <div>
+                              <span class="font-mono font-bold text-sm text-[#471D1F]">${escapeHtml(order.order_id)}</span>
+                              <span class="text-xs text-[#6E534F] ml-2">${escapeHtml(dateStr)}</span>
+                              <p class="text-sm font-semibold text-[#32191D] mt-1">${escapeHtml(order.customer_name)} · <a href="tel:${escapeHtml(sanitizeTelHref(order.phone))}" class="underline">${escapeHtml(order.phone)}</a> · ${escapeHtml(order.email)}</p>
+                              <p class="text-xs text-[#471D1F] mt-0.5"><i class="fas fa-map-marker-alt mr-1"></i> ${escapeHtml(order.shipping_address)}</p>
+                            </div>
+                            <div class="text-right">
+                              <p class="text-lg font-bold text-[#471D1F]">₹${formatINR(order.total)}</p>
+                              ${order.payment_method ? `<p class="text-[11px] font-medium ${String(order.payment_method).toLowerCase().includes("paid") ? "text-green-700" : "text-[#6E534F]"}">${escapeHtml(order.payment_method)}</p>` : ""}
+                              ${order.coupon_code ? `<p class="text-[11px] text-green-700 font-medium">${escapeHtml(order.coupon_code)} (${order.discount_percent}% OFF · −₹${formatINR(order.discount_amount)})</p>` : ""}
+                            </div>
+                          </div>
+                          <div class="text-xs text-[#32191D] space-y-1">
+                            <p class="font-semibold text-[#6E534F] uppercase tracking-wider text-[10px]">Items Ordered</p>
+                            ${itemsList.length > 0 ? itemsList.map((it) => `<p>• ${it.qty} × <strong>${escapeHtml(it.name || it.slug)}</strong> ${it.lineTotal || it.price ? `(₹${formatINR(it.lineTotal || it.price * it.qty)})` : ""}</p>`).join("") : `<p class="text-[#6E534F]">Items recorded on Razorpay receipt</p>`}
+                          </div>
+                          <div class="grid grid-cols-1 md:grid-cols-12 gap-2 pt-2 border-t border-border/70 items-center">
+                            <select data-admin-status class="md:col-span-4 px-3 py-2 rounded bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
+                              ${statusList.map((st) => `<option value="${escapeHtml(st)}" ${order.status === st ? "selected" : ""}>${escapeHtml(st)}</option>`).join("")}
+                            </select>
+                            <input type="text" data-admin-tracking-id value="${escapeHtml(order.tracking_id || "")}" placeholder="Tracking ID (e.g. EK123456789IN)" class="md:col-span-3 px-3 py-2 rounded bg-[#FAF5EF] border border-border text-xs text-[#32191D] font-mono">
+                            <input type="text" data-admin-tracking-note value="${escapeHtml(order.tracking_note || "")}" placeholder="Tracking / Dispatch Note (optional)" class="md:col-span-3 px-3 py-2 rounded bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
+                            <div class="md:col-span-2 flex items-center justify-end gap-1.5">
+                              <button type="button" data-admin-save="${escapeHtml(order.id)}" class="flex-1 px-3 py-2 rounded bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer">
+                                Save
+                              </button>
+                              <button type="button" data-admin-delete="${escapeHtml(order.id)}" data-admin-order-id="${escapeHtml(order.order_id)}" class="px-2.5 py-2 rounded border border-red-300 bg-red-50 hover:bg-red-600 text-red-700 hover:text-white text-xs font-semibold cursor-pointer transition-colors" title="Delete Order">
+                                <i class="fas fa-trash-alt"></i>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>`
+          }
+        </div>
+      `;
+
+      document.getElementById("orderSearchInput").addEventListener("input", (e) => {
+        adminState.orderSearch = e.target.value;
+        renderOrdersTab();
+        const inp = document.getElementById("orderSearchInput");
+        if (inp) {
+          inp.focus();
+          inp.setSelectionRange(inp.value.length, inp.value.length);
+        }
+      });
+
+      container.querySelectorAll("[data-order-status-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          adminState.orderStatusFilter = btn.dataset.orderStatusFilter;
+          renderOrdersTab();
+        });
+      });
+
+      container.querySelectorAll("[data-admin-save]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const rowId = btn.dataset.adminSave;
+          const card = btn.closest("[data-admin-order-row]");
+          const status = card.querySelector("[data-admin-status]").value;
+          const tracking_id = card.querySelector("[data-admin-tracking-id]").value.trim();
+          const tracking_note = card.querySelector("[data-admin-tracking-note]").value.trim();
+          btn.disabled = true;
+          btn.textContent = "Saving...";
+          try {
+            await supabaseAdminUpdateOrder(session.access_token, rowId, { status, tracking_id, tracking_note });
+            const target = adminState.orders.find((o) => o.id === rowId);
+            if (target) {
+              target.status = status;
+              target.tracking_id = tracking_id || null;
+              target.tracking_note = tracking_note || null;
+            }
+            showToast("Order status & tracking updated in Supabase");
+          } catch (err) {
+            showToast(err.message);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = "Save";
+          }
+        });
+      });
+
+      container.querySelectorAll("[data-admin-delete]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const rowId = btn.dataset.adminDelete;
+          const orderCode = btn.dataset.adminOrderId || "this order";
+          if (!window.confirm(`Delete order ${orderCode} permanently from Supabase?`)) return;
+          btn.disabled = true;
+          try {
+            await supabaseAdminDeleteOrder(session.access_token, rowId);
+            adminState.orders = adminState.orders.filter((o) => o.id !== rowId);
+            showToast(`Deleted order ${orderCode}`);
+            renderOrdersTab();
+          } catch (err) {
+            showToast(err.message);
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+
+    // --- Tab 3: Support Tickets Inbox ---
+    function renderTicketsTab() {
+      const container = document.getElementById("adminTabContent");
+      if (!container) return;
+
+      const tickets = adminState.tickets;
+      const filteredTickets = tickets.filter((t) => {
+        if (adminState.ticketStatusFilter !== "all" && t.status !== adminState.ticketStatusFilter) return false;
+        if (adminState.ticketSearch) {
+          const q = adminState.ticketSearch.toLowerCase();
+          const hit =
+            String(t.ticket_id || "").toLowerCase().includes(q) ||
+            String(t.customer_name || "").toLowerCase().includes(q) ||
+            String(t.email || "").toLowerCase().includes(q) ||
+            String(t.order_id || "").toLowerCase().includes(q) ||
+            String(t.subject || "").toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        return true;
+      });
+
+      const selectedTicket =
+        filteredTickets.find((t) => t.id === adminState.selectedTicketId) ||
+        tickets.find((t) => t.id === adminState.selectedTicketId) ||
+        filteredTickets[0] ||
+        null;
+      if (selectedTicket) adminState.selectedTicketId = selectedTicket.id;
+
+      const statusBadgeClass = (st) => {
+        if (st === "resolved") return "bg-green-100 text-green-800 border-green-300";
+        if (st === "in_progress") return "bg-amber-100 text-amber-800 border-amber-300";
+        return "bg-red-100 text-red-800 border-red-300";
+      };
+
+      const CANNED_REPLIES = [
+        {
+          label: "Dispatch & Tracking",
+          text: "Hi! Your Eyeconic order is packed and will be dispatched via India Post within 2–3 working days. Once picked up, your India Post tracking ID will appear on our Track Order modal."
+        },
+        {
+          label: "Request Unboxing Video",
+          text: "Hi! To process a damaged or wrong-item claim under our 24-hour policy, please share an uncut 360-degree parcel opening/unboxing video clearly showing the shipping label and issue."
+        },
+        {
+          label: "Sizing & Care",
+          text: "Hi! Most promise and tulip rings feature an adjustable comfort band. Please keep your piece dry and away from direct perfume or sanitizer sprays for lasting shine."
+        },
+        {
+          label: "Resolved Closing",
+          text: "Thank you for contacting Eyeconic Care! We're glad this is resolved. Feel free to reply anytime if you need further assistance."
+        }
+      ];
+
+      container.innerHTML = `
+        <div class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-[#EEE2D4] border border-border rounded-xl p-4">
+            <div class="flex flex-wrap gap-1.5">
+              ${[
+                { k: "all", l: `All (${tickets.length})` },
+                { k: "open", l: `Open (${tickets.filter((t) => t.status === "open").length})` },
+                { k: "in_progress", l: `In Progress (${tickets.filter((t) => t.status === "in_progress").length})` },
+                { k: "resolved", l: `Resolved (${tickets.filter((t) => t.status === "resolved").length})` }
+              ]
+                .map(
+                  (f) =>
+                    `<button type="button" data-ticket-filter="${f.k}" class="px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer ${adminState.ticketStatusFilter === f.k ? "bg-primary text-primary-foreground font-semibold" : "bg-[#FAF5EF] text-[#32191D] border border-border"}">${f.l}</button>`
+                )
+                .join("")}
+            </div>
+            <input type="text" id="ticketSearchInput" value="${escapeHtml(adminState.ticketSearch)}" placeholder="Search ticket ID, email, order ID..." class="px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-xs text-[#32191D] min-w-[240px]">
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            <!-- Left Ticket List -->
+            <div class="lg:col-span-5 space-y-2.5 max-h-[680px] overflow-y-auto pr-1">
+              ${
+                filteredTickets.length === 0
+                  ? `<div class="rounded-xl bg-[#EEE2D4] border border-border p-8 text-center text-xs text-[#6E534F]">No support tickets match your filter.</div>`
+                  : filteredTickets
+                      .map((t) => {
+                        const isSelected = selectedTicket && t.id === selectedTicket.id;
+                        const dateStr = t.updated_at ? new Date(t.updated_at).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "short" }) : "";
+                        return `
+                          <button type="button" data-select-ticket="${escapeHtml(t.id)}" class="w-full text-left rounded-xl p-4 border transition-all cursor-pointer ${isSelected ? "bg-[#FAF5EF] border-primary ring-2 ring-primary/30 shadow-sm" : "bg-[#EEE2D4] border-border hover:bg-[#FAF5EF]"}">
+                            <div class="flex items-center justify-between gap-2 mb-1">
+                              <span class="font-mono font-bold text-xs text-[#471D1F]">${escapeHtml(t.ticket_id)}</span>
+                              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase border ${statusBadgeClass(t.status)}">${escapeHtml(String(t.status || "open").replace("_", " "))}</span>
+                            </div>
+                            <p class="font-semibold text-sm text-[#32191D] truncate">${escapeHtml(t.subject)}</p>
+                            <p class="text-xs text-[#471D1F] truncate mt-0.5">${escapeHtml(t.customer_name)} · ${escapeHtml(t.email)}</p>
+                            <div class="flex items-center justify-between gap-2 mt-2 text-[11px] text-[#6E534F]">
+                              <span>${escapeHtml(t.category || "General Query")}${t.order_id ? ` · ${escapeHtml(t.order_id)}` : ""}</span>
+                              <span>${escapeHtml(dateStr)}</span>
+                            </div>
+                          </button>
+                        `;
+                      })
+                      .join("")
+              }
+            </div>
+
+            <!-- Right Conversation Thread & Reply Composer -->
+            <div class="lg:col-span-7 rounded-xl bg-[#EEE2D4] border border-border p-5">
+              ${
+                !selectedTicket
+                  ? `<div class="py-16 text-center text-xs text-[#6E534F]">Select a ticket on the left to view the conversation and reply.</div>`
+                  : (() => {
+                      const msgs = Array.isArray(selectedTicket.messages) ? selectedTicket.messages : [];
+                      return `
+                        <div class="space-y-4">
+                          <div class="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-border">
+                            <div>
+                              <div class="flex items-center gap-2 flex-wrap">
+                                <span class="font-mono font-bold text-sm text-[#471D1F]">${escapeHtml(selectedTicket.ticket_id)}</span>
+                                <span class="px-2 py-0.5 rounded bg-[#D7C6B4] text-[10px] font-semibold text-[#32191D]">${escapeHtml(selectedTicket.category || "General Query")}</span>
+                                ${selectedTicket.order_id ? `<button type="button" data-jump-order="${escapeHtml(selectedTicket.order_id)}" class="px-2 py-0.5 rounded bg-primary/10 text-[#471D1F] text-[10px] font-mono font-semibold hover:underline cursor-pointer">Order: ${escapeHtml(selectedTicket.order_id)}</button>` : ""}
+                              </div>
+                              <h3 class="font-semibold text-base text-[#32191D] mt-1">${escapeHtml(selectedTicket.subject)}</h3>
+                              <p class="text-xs text-[#6E534F]">${escapeHtml(selectedTicket.customer_name)} &lt;${escapeHtml(selectedTicket.email)}&gt;</p>
+                            </div>
+                            <div>
+                              <label class="block text-[10px] uppercase tracking-wider text-[#6E534F] mb-1">Ticket Status</label>
+                              <select id="ticketDetailStatusSelect" class="px-3 py-1.5 rounded-lg bg-[#FAF5EF] border border-border text-xs font-semibold text-[#32191D]">
+                                <option value="open" ${selectedTicket.status === "open" ? "selected" : ""}>Open</option>
+                                <option value="in_progress" ${selectedTicket.status === "in_progress" ? "selected" : ""}>In Progress</option>
+                                <option value="resolved" ${selectedTicket.status === "resolved" ? "selected" : ""}>Resolved</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          <!-- Thread Messages -->
+                          <div class="space-y-3 max-h-[340px] overflow-y-auto pr-1">
+                            ${
+                              msgs.length === 0
+                                ? `<p class="text-xs text-[#6E534F]">No messages recorded.</p>`
+                                : msgs
+                                    .map((m) => {
+                                      const isAdmin = m.sender === "admin";
+                                      const time = m.created_at ? new Date(m.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "";
+                                      return `
+                                        <div class="rounded-xl p-3.5 border ${isAdmin ? "bg-[#32191D] text-[#EEE2D4] border-[#471D1F] ml-4" : "bg-[#FAF5EF] text-[#32191D] border-border mr-4"}">
+                                          <div class="flex items-center justify-between gap-2 mb-1 text-[11px] ${isAdmin ? "text-[#D7C6B4]" : "text-[#6E534F]"}">
+                                            <span class="font-semibold">${escapeHtml(m.sender_name || (isAdmin ? "Eyeconic Support" : selectedTicket.customer_name))}</span>
+                                            <span>${escapeHtml(time)}</span>
+                                          </div>
+                                          <p class="text-xs whitespace-pre-wrap leading-relaxed">${escapeHtml(m.body || "")}</p>
+                                        </div>
+                                      `;
+                                    })
+                                    .join("")
+                            }
+                          </div>
+
+                          <!-- Canned Replies + Composer -->
+                          <form id="ticketReplyForm" class="pt-3 border-t border-border space-y-3">
+                            <div>
+                              <span class="block text-[10px] uppercase tracking-wider text-[#6E534F] mb-1.5">Canned Replies</span>
+                              <div class="flex flex-wrap gap-1.5">
+                                ${CANNED_REPLIES.map(
+                                  (cr, i) => `<button type="button" data-canned-reply="${i}" class="px-2.5 py-1 rounded-full bg-[#FAF5EF] border border-border hover:bg-[#D7C6B4] text-[11px] text-[#32191D] cursor-pointer">${escapeHtml(cr.label)}</button>`
+                                ).join("")}
+                              </div>
+                            </div>
+
+                            <textarea id="ticketReplyTextarea" rows="3" required maxlength="3000" placeholder="Write your reply to ${escapeHtml(selectedTicket.customer_name)}..." class="w-full px-3.5 py-2.5 rounded-lg bg-[#FAF5EF] border border-border text-xs text-[#32191D] focus:outline-none focus:border-primary"></textarea>
+
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                              <select id="ticketReplyNextStatus" class="px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
+                                <option value="in_progress" ${selectedTicket.status === "open" || selectedTicket.status === "in_progress" ? "selected" : ""}>Set Status: In Progress</option>
+                                <option value="resolved" ${selectedTicket.status === "resolved" ? "selected" : ""}>Set Status: Resolved</option>
+                                <option value="open">Keep Status: Open</option>
+                              </select>
+                              <button type="submit" id="ticketReplySubmitBtn" class="px-5 py-2 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer">
+                                <i class="fas fa-paper-plane mr-1.5"></i> Send Reply &amp; Email Customer
+                              </button>
+                            </div>
+                          </form>
+                        </div>
+                      `;
+                    })()
+              }
+            </div>
+          </div>
+        </div>
+      `;
+
+      container.querySelectorAll("[data-ticket-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          adminState.ticketStatusFilter = btn.dataset.ticketFilter;
+          renderTicketsTab();
+        });
+      });
+
+      document.getElementById("ticketSearchInput").addEventListener("input", (e) => {
+        adminState.ticketSearch = e.target.value;
+        renderTicketsTab();
+        const inp = document.getElementById("ticketSearchInput");
+        if (inp) {
+          inp.focus();
+          inp.setSelectionRange(inp.value.length, inp.value.length);
+        }
+      });
+
+      container.querySelectorAll("[data-select-ticket]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          adminState.selectedTicketId = btn.dataset.selectTicket;
+          renderTicketsTab();
+        });
+      });
+
+      container.querySelectorAll("[data-jump-order]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          adminState.orderSearch = btn.dataset.jumpOrder;
+          adminState.orderStatusFilter = "all";
+          adminState.activeTab = "orders";
+          updateTabButtons();
+          renderActiveAdminTab();
+        });
+      });
+
+      if (selectedTicket) {
+        const statusSel = document.getElementById("ticketDetailStatusSelect");
+        if (statusSel) {
+          statusSel.addEventListener("change", async (e) => {
+            const nextStatus = e.target.value;
+            try {
+              await supabaseAdminUpdateTicketStatus(session.access_token, selectedTicket.id, nextStatus);
+              selectedTicket.status = nextStatus;
+              updateOpenTicketBadge();
+              renderTicketsTab();
+              showToast(`Ticket ${selectedTicket.ticket_id} marked ${nextStatus.replace("_", " ")}`);
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+        }
+
+        const replyTextarea = document.getElementById("ticketReplyTextarea");
+        container.querySelectorAll("[data-canned-reply]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.dataset.cannedReply);
+            if (CANNED_REPLIES[idx] && replyTextarea) {
+              replyTextarea.value = CANNED_REPLIES[idx].text;
+              replyTextarea.focus();
+            }
+          });
+        });
+
+        const replyForm = document.getElementById("ticketReplyForm");
+        if (replyForm) {
+          replyForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const sendBtn = document.getElementById("ticketReplySubmitBtn");
+            const replyMessage = replyTextarea.value.trim();
+            const nextStatus = document.getElementById("ticketReplyNextStatus").value;
+            if (replyMessage.length < 2) return;
+
+            sendBtn.disabled = true;
+            sendBtn.textContent = "Sending...";
+            try {
+              const res = await supabaseAdminSendTicketReply(session.access_token, selectedTicket.id, replyMessage, nextStatus);
+              if (res.ticket) {
+                adminState.tickets = adminState.tickets.map((t) => (t.id === res.ticket.id ? res.ticket : t));
+              }
+              updateOpenTicketBadge();
+              renderTicketsTab();
+              showToast(res.emailSent ? "Reply saved & customer emailed!" : "Reply saved (Resend email not configured)");
+            } catch (err) {
+              showToast(err.message);
+              sendBtn.disabled = false;
+              sendBtn.innerHTML = '<i class="fas fa-paper-plane mr-1.5"></i> Send Reply &amp; Email Customer';
+            }
+          });
+        }
+      }
+    }
+
+    // --- Tab 4: Recommendation Preview Lab ---
+    function renderRecLabTab() {
+      const container = document.getElementById("adminTabContent");
+      if (!container) return;
+
+      const allProds = adminState.products;
+      if (allProds.length === 0) {
+        container.innerHTML = `<div class="p-8 text-center text-xs text-[#471D1F] bg-[#EEE2D4] rounded-xl border border-border">Add or seed products in Inventory to preview recommendation scoring.</div>`;
+        return;
+      }
+
+      const currentProd = allProds.find((p) => p.slug === adminState.recPreviewSlug) || allProds[0];
+      adminState.recPreviewSlug = currentProd.slug;
+
+      const allEvaluated = allProds
+        .filter((p) => p.slug !== currentProd.slug)
+        .map((candidate) => ({ candidate, ...scoreRecommendation(currentProd, candidate) }));
+
+      const recommended = allEvaluated
+        .filter((e) => e.eligible)
+        .sort((a, b) => b.score - a.score || b.matchedThemes.length - a.matchedThemes.length || b.candidate.stock - a.candidate.stock)
+        .slice(0, 8);
+
+      const excluded = allEvaluated.filter((e) => !e.eligible).slice(0, 12);
+
+      container.innerHTML = `
+        <div class="space-y-5">
+          <div class="bg-[#EEE2D4] border border-border rounded-xl p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 class="font-urbanist font-semibold text-lg text-[#32191D]">Recommendation Preview Lab</h2>
+                <p class="text-xs text-[#6E534F]">Inspect live scoring weights (+30/theme, +25/+20 audience gate, +15 same / +12 synergy pair, +10 price &plusmn;40%, in-stock only).</p>
+              </div>
+              <div class="min-w-[260px] flex-1 max-w-md">
+                <label class="block text-[10px] uppercase tracking-wider text-[#6E534F] mb-1">Select Source Product</label>
+                <select id="recLabProductSelect" class="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-border text-xs font-medium text-[#32191D]">
+                  ${allProds
+                    .map(
+                      (p) =>
+                        `<option value="${escapeHtml(p.slug)}" ${p.slug === currentProd.slug ? "selected" : ""}>${escapeHtml(p.name)} (${escapeHtml(getCoreCategoryName(p.primaryCategory))} · ${escapeHtml(getAudienceLabel(p.audience))} · ₹${p.price})</option>`
+                    )
+                    .join("")}
+                </select>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-4 p-4 rounded-xl bg-[#FAF5EF] border border-border">
+              <img src="${escapeHtml(currentProd.image)}" alt="${escapeHtml(currentProd.name)}" class="w-16 h-20 rounded object-cover bg-[#E4D5C5]">
+              <div class="space-y-1">
+                <p class="font-semibold text-sm text-[#32191D]">${escapeHtml(currentProd.name)}</p>
+                <div class="flex flex-wrap gap-1.5 text-[11px]">
+                  <span class="px-2 py-0.5 rounded bg-[#D7C6B4] font-semibold">${escapeHtml(getCoreCategoryName(currentProd.primaryCategory))}</span>
+                  <span class="px-2 py-0.5 rounded bg-primary text-primary-foreground font-semibold">${escapeHtml(getAudienceLabel(currentProd.audience))}</span>
+                  <span class="px-2 py-0.5 rounded bg-white border border-border font-semibold">₹${formatINR(currentProd.price)}</span>
+                  <span class="px-2 py-0.5 rounded bg-white border border-border">Stock: ${currentProd.stock}</span>
+                </div>
+                <div class="flex flex-wrap gap-1 pt-0.5">
+                  ${(currentProd.themes || []).length > 0 ? currentProd.themes.map((t) => `<span class="px-2 py-0.5 rounded-full bg-[#EEE2D4] border border-border text-[10px] font-medium">${escapeHtml(t)}</span>`).join("") : `<span class="text-[11px] text-amber-700">No themes assigned — add themes in Inventory to sharpen matches!</span>`}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-3">
+            <h3 class="font-semibold text-sm text-[#32191D]">Top Ranked Recommendations (Top 4 Appear on Product Page)</h3>
+            ${
+              recommended.length === 0
+                ? `<div class="rounded-xl bg-[#EEE2D4] border border-border p-6 text-xs text-[#6E534F]">No compatible in-stock recommendations found.</div>`
+                : `<div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    ${recommended
+                      .map(
+                        (entry, idx) => `
+                          <div class="rounded-xl bg-[#EEE2D4] border ${idx < 4 ? "border-primary ring-1 ring-primary/25" : "border-border"} p-4 flex gap-3.5 items-start">
+                            <img src="${escapeHtml(entry.candidate.image)}" alt="${escapeHtml(entry.candidate.name)}" class="w-16 h-20 rounded-lg object-cover bg-[#E4D5C5] shrink-0">
+                            <div class="min-w-0 flex-1 space-y-1.5">
+                              <div class="flex items-start justify-between gap-2">
+                                <p class="font-semibold text-xs text-[#32191D] line-clamp-1">#${idx + 1} · ${escapeHtml(entry.candidate.name)}</p>
+                                <span class="shrink-0 px-2 py-0.5 rounded-full bg-primary text-primary-foreground text-[11px] font-bold">${entry.score} pts</span>
+                              </div>
+                              <p class="text-[11px] text-[#6E534F]">${escapeHtml(getCoreCategoryName(entry.candidate.primaryCategory))} · ${escapeHtml(getAudienceLabel(entry.candidate.audience))} · ₹${formatINR(entry.candidate.price)} · Stock ${entry.candidate.stock}</p>
+                              <div class="flex flex-wrap gap-1">
+                                ${entry.reasons.map((r) => `<span class="px-2 py-0.5 rounded bg-[#FAF5EF] border border-border text-[10px] text-[#471D1F]">${escapeHtml(r)}</span>`).join("")}
+                              </div>
+                            </div>
+                          </div>
+                        `
+                      )
+                      .join("")}
+                  </div>`
+            }
+          </div>
+
+          ${
+            excluded.length > 0
+              ? `<details class="rounded-xl bg-[#EEE2D4] border border-border p-4 text-xs">
+                  <summary class="font-semibold text-[#32191D] cursor-pointer">Excluded Candidates Sample (${excluded.length} shown)</summary>
+                  <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    ${excluded
+                      .map(
+                        (ex) => `
+                          <div class="p-2.5 rounded-lg bg-[#FAF5EF] border border-border flex items-center justify-between gap-2">
+                            <span class="truncate font-medium text-[#32191D]">${escapeHtml(ex.candidate.name)}</span>
+                            <span class="shrink-0 text-[10px] text-red-700 font-medium">${escapeHtml(ex.reasons[0] || "Excluded")}</span>
+                          </div>
+                        `
+                      )
+                      .join("")}
+                  </div>
+                </details>`
+              : ""
+          }
+        </div>
+      `;
+
+      document.getElementById("recLabProductSelect").addEventListener("change", (e) => {
+        adminState.recPreviewSlug = e.target.value;
+        renderRecLabTab();
+      });
+    }
+
+    function renderActiveAdminTab() {
+      if (adminState.activeTab === "inventory") renderInventoryTab();
+      else if (adminState.activeTab === "orders") renderOrdersTab();
+      else if (adminState.activeTab === "tickets") renderTicketsTab();
+      else renderRecLabTab();
+    }
+
+    document.querySelectorAll("[data-admin-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        adminState.activeTab = btn.dataset.adminTab;
+        updateTabButtons();
+        renderActiveAdminTab();
+      });
+    });
+
+    document.getElementById("adminRefreshBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("adminRefreshBtn");
+      btn.disabled = true;
+      try {
+        await loadAllAdminData();
+        renderActiveAdminTab();
+        showToast("Synced Inventory, Orders & Tickets");
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        if (document.body.contains(btn)) btn.disabled = false;
+      }
+    });
+
     document.getElementById("adminLogoutBtn").addEventListener("click", async () => {
       await supabaseAdminSignOut(session.access_token);
       renderAdmin();
     });
 
-    const contentEl = document.getElementById("adminOrdersContent");
+    if (window._eyeconicAdminTimer) {
+      clearInterval(window._eyeconicAdminTimer);
+      window._eyeconicAdminTimer = null;
+    }
+
+    updateTabButtons();
     try {
-      const orders = await supabaseAdminFetchOrders(session.access_token);
-      if (orders.length === 0) {
-        contentEl.innerHTML = `<p class="text-center py-10 text-muted">No customer orders yet. Place a test order from Cart to verify!</p>`;
-        return;
-      }
-
-      const statusOptions = [
-        "Order Confirmed — Preparing for Dispatch (2–3 working days)",
-        "Packed — Ready for India Post Pickup",
-        "Shipped via India Post",
-        "Delivered",
-        "Cancelled"
-      ];
-
-      const totalRevenue = orders.reduce((sum, o) => sum + Number(o.total || 0), 0);
-      contentEl.innerHTML = `
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-4 mb-6">
-          <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
-            <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Total Orders</p>
-            <p class="text-2xl font-bold text-[#32191D] mt-1">${orders.length}</p>
-          </div>
-          <div class="p-4 rounded-xl bg-[#EEE2D4] border border-border">
-            <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Total Sales</p>
-            <p class="text-2xl font-bold text-[#471D1F] mt-1">₹${formatINR(totalRevenue)}</p>
-          </div>
-          <div class="col-span-2 sm:col-span-1 p-4 rounded-xl bg-[#EEE2D4] border border-border">
-            <p class="text-[11px] uppercase tracking-wider text-[#6E534F]">Preparing Dispatch</p>
-            <p class="text-2xl font-bold text-[#32191D] mt-1">${orders.filter((o) => (o.status || "").toLowerCase().includes("preparing") || (o.status || "").toLowerCase().includes("confirmed")).length}</p>
-          </div>
-        </div>
-        <div class="space-y-4">
-          ${orders
-            .map((order) => {
-              const itemsList = Array.isArray(order.items) ? order.items : [];
-              const dateStr = order.created_at ? new Date(order.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "";
-              return `
-                <div class="rounded-xl bg-[#EEE2D4] border border-border p-5 space-y-3" data-admin-order-row="${escapeHtml(order.id)}">
-                  <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border/70 pb-3">
-                    <div>
-                      <span class="font-mono font-bold text-sm text-[#471D1F]">${escapeHtml(order.order_id)}</span>
-                      <span class="text-xs text-[#6E534F] ml-2">${escapeHtml(dateStr)}</span>
-                      <p class="text-sm font-semibold text-[#32191D] mt-1">${escapeHtml(order.customer_name)} · <a href="tel:${escapeHtml(sanitizeTelHref(order.phone))}" class="underline">${escapeHtml(order.phone)}</a> · ${escapeHtml(order.email)}</p>
-                      <p class="text-xs text-[#471D1F] mt-0.5"><i class="fas fa-map-marker-alt mr-1"></i> ${escapeHtml(order.shipping_address)}</p>
-                    </div>
-                    <div class="text-right">
-                      <p class="text-lg font-bold text-[#471D1F]">₹${formatINR(order.total)}</p>
-                      ${order.payment_method ? `<p class="text-[11px] font-medium ${String(order.payment_method).toLowerCase().includes("paid") ? "text-green-700" : "text-[#6E534F]"}">${escapeHtml(order.payment_method)}</p>` : ""}
-                      ${order.coupon_code ? `<p class="text-[11px] text-green-700 font-medium">${escapeHtml(order.coupon_code)} (${order.discount_percent}% OFF · −₹${formatINR(order.discount_amount)})</p>` : ""}
-                    </div>
-                  </div>
-                  <div class="text-xs text-[#32191D] space-y-1">
-                    <p class="font-semibold text-[#6E534F] uppercase tracking-wider text-[10px]">Items Ordered</p>
-                    ${itemsList.map((it) => `<p>• ${it.qty} × <strong>${escapeHtml(it.name)}</strong> (₹${formatINR(it.lineTotal || it.price * it.qty)})</p>`).join("")}
-                  </div>
-                  <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-border/70">
-                    <select data-admin-status class="flex-1 min-w-[220px] px-3 py-2 rounded bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
-                      ${statusOptions.map((st) => `<option value="${escapeHtml(st)}" ${order.status === st ? "selected" : ""}>${escapeHtml(st)}</option>`).join("")}
-                    </select>
-                    <input type="text" data-admin-tracking value="${escapeHtml(order.tracking_note || "")}" placeholder="Tracking ID / Note (optional)" class="flex-1 min-w-[180px] px-3 py-2 rounded bg-[#FAF5EF] border border-border text-xs text-[#32191D]">
-                    <button type="button" data-admin-save="${escapeHtml(order.id)}" class="px-4 py-2 rounded bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer">
-                      Save Status
-                    </button>
-                    <button type="button" data-admin-delete="${escapeHtml(order.id)}" data-admin-order-id="${escapeHtml(order.order_id)}" class="px-3.5 py-2 rounded border border-red-300 bg-red-50 hover:bg-red-600 text-red-700 hover:text-white text-xs font-semibold cursor-pointer transition-colors">
-                      <i class="fas fa-trash-alt mr-1"></i> Delete
-                    </button>
-                  </div>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-      `;
-
-      contentEl.querySelectorAll("[data-admin-save]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const rowId = btn.dataset.adminSave;
-          const card = btn.closest("[data-admin-order-row]");
-          const status = card.querySelector("[data-admin-status]").value;
-          const tracking_note = card.querySelector("[data-admin-tracking]").value.trim();
-          btn.disabled = true;
-          btn.textContent = "Saving...";
-          try {
-            await supabaseAdminUpdateOrder(session.access_token, rowId, { status, tracking_note });
-            showToast("Order status updated in Supabase");
-          } catch (err) {
-            showToast(err.message);
-          } finally {
-            btn.disabled = false;
-            btn.textContent = "Save Status";
-          }
-        });
-      });
-
-      contentEl.querySelectorAll("[data-admin-delete]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const rowId = btn.dataset.adminDelete;
-          const orderCode = btn.dataset.adminOrderId || "this order";
-          if (!window.confirm(`Delete order ${orderCode} permanently from Supabase?`)) {
-            return;
-          }
-          btn.disabled = true;
-          btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i> Deleting...';
-          try {
-            await supabaseAdminDeleteOrder(session.access_token, rowId);
-            showToast(`Deleted order ${orderCode}`);
-            renderAdmin();
-          } catch (err) {
-            showToast(err.message);
-            btn.disabled = false;
-            btn.innerHTML = '<i class="fas fa-trash-alt mr-1"></i> Delete';
-          }
-        });
-      });
+      await loadAllAdminData();
+      renderActiveAdminTab();
     } catch (err) {
-      contentEl.innerHTML = `<div class="p-4 rounded-lg bg-red-50 border border-red-200 text-red-700">${escapeHtml(err.message)}</div>`;
+      const contentEl = document.getElementById("adminTabContent");
+      if (contentEl) {
+        contentEl.innerHTML = `<div class="p-4 rounded-lg bg-red-50 border border-red-200 text-red-700">${escapeHtml(err.message)}</div>`;
+      }
     }
   }
 
   // --- Router ---
-  function renderRoute() {
+  async function renderRoute() {
     const url = new URL(window.location.href);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const currentQuery = path === "/products" ? url.searchParams.get("q") || "" : "";
@@ -2487,6 +4357,24 @@
     const mobileInput = document.getElementById("mobileSearchInput");
     if (desktopInput && desktopInput.value !== currentQuery) desktopInput.value = currentQuery;
     if (mobileInput && mobileInput.value !== currentQuery) mobileInput.value = currentQuery;
+
+    if (path === "/contact") {
+      renderContact();
+      return;
+    }
+    if (path === "/admin") {
+      renderAdmin(url.searchParams);
+      return;
+    }
+    if (policies[path.slice(1)]) {
+      renderPolicy(path.slice(1));
+      return;
+    }
+
+    if (!catalogLoaded) {
+      renderLoadingState();
+      await ensureCatalogLoaded();
+    }
 
     if (path === "/") {
       renderHome();
@@ -2499,12 +4387,6 @@
       renderCart();
     } else if (path === "/wishlist") {
       renderWishlist();
-    } else if (path === "/contact") {
-      renderContact();
-    } else if (path === "/admin") {
-      renderAdmin();
-    } else if (policies[path.slice(1)]) {
-      renderPolicy(path.slice(1));
     } else {
       renderNotFound();
     }
@@ -2512,6 +4394,8 @@
 
   // --- Live Search Suggestions ---
   function setupSearch(inputEl, dropdownEl, listEl, viewAllEl, formEl) {
+    if (!inputEl || !dropdownEl || !listEl || !viewAllEl || !formEl) return;
+
     function highlightMatch(text, term) {
       const raw = String(text || "");
       if (!term) return escapeHtml(raw);
@@ -2533,7 +4417,14 @@
       }
 
       const lower = q.toLowerCase();
-      const matches = products.filter((p) => p.name.toLowerCase().includes(lower)).slice(0, 6);
+      const matches = getCatalogProducts()
+        .filter(
+          (p) =>
+            p.name.toLowerCase().includes(lower) ||
+            p.primaryCategory.toLowerCase().includes(lower) ||
+            (p.themes || []).some((t) => t.toLowerCase().includes(lower))
+        )
+        .slice(0, 6);
 
       viewAllEl.setAttribute("href", `/products?q=${encodeURIComponent(q)}`);
 
@@ -2598,7 +4489,6 @@
   document.getElementById("closeMobileMenu").addEventListener("click", closeMobileMenu);
   mobileMenuBackdrop.addEventListener("click", closeMobileMenu);
 
-  // Mobile search toggle
   document.getElementById("mobileSearchToggle").addEventListener("click", () => {
     const bar = document.getElementById("mobileSearchBar");
     bar.classList.toggle("hidden");
@@ -2676,7 +4566,8 @@
       trackStatusBox.className = "rounded-lg p-3.5 text-xs font-ibm-plex-sans bg-green-50 text-green-800 border border-green-200 space-y-1";
       trackStatusBox.innerHTML = `
         <p><strong>${escapeHtml(remoteOrder.order_id)}</strong>: ${escapeHtml(remoteOrder.status)}</p>
-        ${remoteOrder.tracking_note ? `<p class="text-[11px]">Tracking: ${escapeHtml(remoteOrder.tracking_note)}</p>` : ""}
+        ${remoteOrder.tracking_id ? `<p class="text-[11px] font-mono">India Post Tracking ID: <strong>${escapeHtml(remoteOrder.tracking_id)}</strong></p>` : ""}
+        ${remoteOrder.tracking_note ? `<p class="text-[11px]">Note: ${escapeHtml(remoteOrder.tracking_note)}</p>` : ""}
         <p class="text-[11px]">Order Total: ₹${formatINR(remoteOrder.total)}</p>
       `;
       return;
@@ -2726,8 +4617,10 @@
     if (!href) return;
     e.preventDefault();
     closeMobileMenu();
-    document.getElementById("searchSuggestions").classList.add("hidden");
-    document.getElementById("mobileSearchSuggestions").classList.add("hidden");
+    const desktopSugg = document.getElementById("searchSuggestions");
+    const mobileSugg = document.getElementById("mobileSearchSuggestions");
+    if (desktopSugg) desktopSugg.classList.add("hidden");
+    if (mobileSugg) mobileSugg.classList.add("hidden");
     navigateTo(href);
   });
 
@@ -2751,6 +4644,7 @@
     document.getElementById("mobileSearchForm")
   );
 
+  ensureCatalogLoaded();
   updateCartBadges();
   updateWishlistBadges();
   renderRoute();

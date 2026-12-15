@@ -7,6 +7,8 @@
     "build:css": "tailwindcss -i tailwind.input.css -o public/tailwind.css --minify",
     "start": "node server.js",
     "dev": "node server.js",
+    "db:check": "node scripts/check-db.js",
+    "seed:products": "node scripts/seed-products.js",
     "test": "node --test tests/security.test.js"
   },
   "devDependencies": {

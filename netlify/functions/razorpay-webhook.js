@@ -4,9 +4,26 @@ const {
   jsonResponse,
   safeJsonParse,
   getSupabaseServerConfig,
+  decrementOrderStock,
   saveOrderIdempotently,
   sendServerOrderEmail
 } = require("./_security");
+
+function parseCompactItems(rawCompact) {
+  if (!rawCompact || typeof rawCompact !== "string") return [];
+  return rawCompact
+    .split(",")
+    .map((entry) => {
+      const [slugPart, qtyPart] = entry.split(":");
+      const slug = String(slugPart || "").trim();
+      const qty = Math.floor(Number(qtyPart));
+      if (!/^[a-z0-9][a-z0-9-]{0,120}$/i.test(slug) || !Number.isFinite(qty) || qty <= 0) {
+        return null;
+      }
+      return { slug, name: slug, qty };
+    })
+    .filter(Boolean);
+}
 
 exports.handler = async (event) => {
   if (event.httpMethod !== "POST") {
@@ -51,6 +68,7 @@ exports.handler = async (event) => {
   }
 
   const notes = (payment.notes && typeof payment.notes === "object" ? payment.notes : {});
+  const orderItems = parseCompactItems(notes.items_compact);
   const orderId = String(notes.eyeconic_order_id || `EYE-${String(payment.order_id || payment.id).slice(-10).toUpperCase()}`);
   const subtotal = Number(notes.subtotal || (Number(payment.amount) / 100).toFixed(2));
   const discountPercent = Math.max(0, Math.min(100, Number(notes.discount_percent || 0)));
@@ -63,7 +81,7 @@ exports.handler = async (event) => {
     email: String(notes.customer_email || payment.email || "unknown@eyeconic.store").slice(0, 150),
     phone: String(notes.customer_phone || payment.contact || "0000000000").slice(0, 25),
     shipping_address: String(notes.shipping_address || "Recorded via Razorpay Webhook").slice(0, 500),
-    items: [],
+    items: orderItems,
     subtotal,
     discount_percent: discountPercent,
     discount_amount: discountAmount,
@@ -76,6 +94,7 @@ exports.handler = async (event) => {
   try {
     const dbSave = await saveOrderIdempotently(orderPayload, payment.id);
     if (!dbSave.deduplicated) {
+      await decrementOrderStock(orderItems);
       await sendServerOrderEmail(orderPayload);
     }
     return jsonResponse(200, { received: true, saved: true, deduplicated: Boolean(dbSave.deduplicated) });
