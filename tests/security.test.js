@@ -213,27 +213,30 @@ test("create-order enforces live server pricing and returns derived orderToken",
   const prevId = process.env.RAZORPAY_KEY_ID;
   const prevSec = process.env.RAZORPAY_KEY_SECRET;
   const prevFetch = global.fetch;
+  const prevCreateRzpClient = security.createRazorpayClient;
 
   process.env.RAZORPAY_KEY_ID = TEST_KEY_ID;
   process.env.RAZORPAY_KEY_SECRET = TEST_SECRET;
 
   let razorpayRequestBody = null;
-  global.fetch = async (url, opts) => {
+  global.fetch = async (url) => {
     if (String(url).includes("/rest/v1/products")) {
       return mockProductsFetchResponse(url);
     }
-    assert.equal(url, "https://api.razorpay.com/v1/orders");
-    razorpayRequestBody = JSON.parse(opts.body);
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({
-        id: "order_TEST1234567890",
-        amount: razorpayRequestBody.amount,
-        currency: "INR"
-      })
-    };
+    throw new Error(`Unexpected fetch URL: ${url}`);
   };
+  security.createRazorpayClient = () => ({
+    orders: {
+      create: async (payload) => {
+        razorpayRequestBody = payload;
+        return {
+          id: "order_TEST1234567890",
+          amount: payload.amount,
+          currency: "INR"
+        };
+      }
+    }
+  });
 
   try {
     const res = await createOrderFn.handler({
@@ -260,9 +263,40 @@ test("create-order enforces live server pricing and returns derived orderToken",
     assert.equal(razorpayRequestBody.amount, 19900);
     assert.equal(razorpayRequestBody.payment_capture, 1);
     assert.equal(razorpayRequestBody.notes.items_compact, "star-promise-necklace:1");
+    assert.equal(data.order_id, "order_TEST1234567890");
+    assert.equal(data.razorpayOrderId, "order_TEST1234567890");
     assert.equal(data.amount, 19900);
     assert.ok(data.orderToken);
+
+    security.createRazorpayClient = () => ({
+      orders: {
+        create: async () => {
+          const err = new Error("Authentication failed");
+          err.statusCode = 401;
+          err.error = { description: "Authentication failed" };
+          throw err;
+        }
+      }
+    });
+    const authFailRes = await createOrderFn.handler({
+      httpMethod: "POST",
+      headers: { origin: TRUSTED_ORIGIN, "x-nf-client-connection-ip": "10.0.0.1" },
+      body: JSON.stringify({
+        items: [{ slug: "star-promise-necklace", qty: 1 }],
+        customer: {
+          name: "Test Buyer",
+          email: "buyer@example.com",
+          phone: "9876543210",
+          street: "221B Baker Street",
+          city: "Mumbai",
+          state: "Maharashtra",
+          pincode: "400001"
+        }
+      })
+    });
+    assert.equal(authFailRes.statusCode, 401);
   } finally {
+    security.createRazorpayClient = prevCreateRzpClient;
     global.fetch = prevFetch;
     process.env.RAZORPAY_KEY_ID = prevId;
     process.env.RAZORPAY_KEY_SECRET = prevSec;
@@ -275,6 +309,7 @@ test("verify-payment requires captured status, persists atomically, and decremen
   const prevSupaKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const prevSupaSecretKey = process.env.SUPABASE_SECRET_KEY;
   const prevFetch = global.fetch;
+  const prevCreateRzpClient = security.createRazorpayClient;
 
   process.env.RAZORPAY_KEY_ID = TEST_KEY_ID;
   process.env.RAZORPAY_KEY_SECRET = TEST_SECRET;
@@ -317,16 +352,20 @@ test("verify-payment requires captured status, persists atomically, and decremen
     .update(`${rzpOrderId}|${rzpPaymentId}`)
     .digest("hex");
 
-  global.fetch = async (url) => {
-    if (url.endsWith(`/payments/${rzpPaymentId}`)) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ id: rzpPaymentId, order_id: rzpOrderId, amount: 19900, currency: "INR", status: "authorized" })
-      };
+  security.createRazorpayClient = () => ({
+    payments: {
+      fetch: async () => ({
+        id: rzpPaymentId,
+        order_id: rzpOrderId,
+        amount: 19900,
+        currency: "INR",
+        status: "authorized"
+      }),
+      capture: async () => {
+        throw new Error("Capture failed");
+      }
     }
-    return { ok: false, status: 400, json: async () => ({ status: "failed" }) };
-  };
+  });
   const failedCapture = await verifyPaymentFn.handler({
     httpMethod: "POST",
     headers: { origin: TRUSTED_ORIGIN, "x-nf-client-connection-ip": "10.0.0.3" },
@@ -341,14 +380,19 @@ test("verify-payment requires captured status, persists atomically, and decremen
 
   let supaInsertedPayload = null;
   const stockRpcCalls = [];
-  global.fetch = async (url, opts) => {
-    if (url.startsWith("https://api.razorpay.com/v1/payments/")) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ id: rzpPaymentId, order_id: rzpOrderId, amount: 19900, currency: "INR", status: "captured" })
-      };
+  security.createRazorpayClient = () => ({
+    payments: {
+      fetch: async () => ({
+        id: rzpPaymentId,
+        order_id: rzpOrderId,
+        amount: 19900,
+        currency: "INR",
+        status: "captured"
+      }),
+      capture: async () => ({ status: "captured" })
     }
+  });
+  global.fetch = async (url, opts) => {
     if (url.includes("/rest/v1/orders") && opts.method === "GET") {
       return { ok: true, status: 200, json: async () => [] };
     }
@@ -381,6 +425,7 @@ test("verify-payment requires captured status, persists atomically, and decremen
     assert.equal(supaInsertedPayload.razorpay_payment_id, rzpPaymentId);
     assert.deepEqual(stockRpcCalls, [{ p_slug: "star-promise-necklace", p_qty: 1 }]);
   } finally {
+    security.createRazorpayClient = prevCreateRzpClient;
     global.fetch = prevFetch;
     process.env.RAZORPAY_KEY_ID = prevId;
     process.env.RAZORPAY_KEY_SECRET = prevSec;

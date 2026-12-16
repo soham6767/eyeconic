@@ -1,4 +1,5 @@
-// Netlify Function: Server-priced Razorpay order creation with strict input validation
+// Netlify Function: Server-priced Razorpay order creation with official Razorpay SDK
+const security = require("./_security");
 const {
   jsonResponse,
   resolveRequestOrigin,
@@ -11,7 +12,7 @@ const {
   generateOrderId,
   getOrderTokenSecret,
   signOrderToken
-} = require("./_security");
+} = security;
 
 exports.handler = async (event) => {
   const originCheck = verifyRequestOrigin(event);
@@ -70,39 +71,33 @@ exports.handler = async (event) => {
 
   const { customer } = customerResult;
   const { items, pricing } = orderCalc;
+  if (!Number.isFinite(pricing.amountPaise) || pricing.amountPaise < 100) {
+    return jsonResponse(400, { error: "Minimum order amount is Rs.1 (100 paise)." }, requestOrigin);
+  }
   const orderId = generateOrderId();
 
   try {
-    const authToken = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
-    const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Basic ${authToken}`
-      },
-      body: JSON.stringify({
-        amount: pricing.amountPaise,
-        currency: "INR",
-        receipt: orderId,
-        payment_capture: 1,
-        notes: {
-          eyeconic_order_id: orderId,
-          customer_name: customer.name.slice(0, 80),
-          customer_email: customer.email.slice(0, 100),
-          customer_phone: customer.phone.slice(0, 20),
-          shipping_address: customer.address.slice(0, 220),
-          subtotal: String(pricing.subtotal),
-          discount_percent: String(pricing.discountPercent),
-          coupon_code: pricing.couponCode || "",
-          items_compact: items.map((it) => `${it.slug}:${it.qty}`).join(",").slice(0, 250)
-        }
-      })
+    const rzp = security.createRazorpayClient(keyId, keySecret);
+    const data = await rzp.orders.create({
+      amount: pricing.amountPaise,
+      currency: "INR",
+      receipt: orderId,
+      payment_capture: 1,
+      notes: {
+        eyeconic_order_id: orderId,
+        customer_name: customer.name.slice(0, 80),
+        customer_email: customer.email.slice(0, 100),
+        customer_phone: customer.phone.slice(0, 20),
+        shipping_address: customer.address.slice(0, 220),
+        subtotal: String(pricing.subtotal),
+        discount_percent: String(pricing.discountPercent),
+        coupon_code: pricing.couponCode || "",
+        items_compact: items.map((it) => `${it.slug}:${it.qty}`).join(",").slice(0, 250)
+      }
     });
 
-    const data = await rzpRes.json().catch(() => ({}));
-    if (!rzpRes.ok || !data.id) {
-      const msg = (data && data.error && data.error.description) || "Failed to initialize Razorpay order";
-      return jsonResponse(rzpRes.status >= 400 && rzpRes.status < 500 ? rzpRes.status : 502, { error: msg }, requestOrigin);
+    if (!data || !data.id) {
+      return jsonResponse(500, { error: "Failed to initialize Razorpay order" }, requestOrigin);
     }
 
     const tokenSecret = getOrderTokenSecret(keySecret);
@@ -122,6 +117,7 @@ exports.handler = async (event) => {
     return jsonResponse(
       200,
       {
+        order_id: data.id,
         razorpayOrderId: data.id,
         orderId,
         amount: data.amount,
@@ -132,7 +128,21 @@ exports.handler = async (event) => {
       },
       requestOrigin
     );
-  } catch {
-    return jsonResponse(500, { error: "Unable to create payment order right now" }, requestOrigin);
+  } catch (err) {
+    const rzpStatus = Number(err && (err.statusCode || err.status)) || 500;
+    const msg =
+      (err && err.error && err.error.description) ||
+      (err && err.description) ||
+      (err && err.message) ||
+      "Unable to create payment order right now";
+
+    if (rzpStatus === 401 || /authentication failed/i.test(msg)) {
+      return jsonResponse(
+        401,
+        { error: "Razorpay authentication failed. Verify API credentials." },
+        requestOrigin
+      );
+    }
+    return jsonResponse(500, { error: msg }, requestOrigin);
   }
 };

@@ -13,5 +13,8 @@
   },
   "devDependencies": {
     "tailwindcss": "^3.4.19"
+  },
+  "dependencies": {
+    "razorpay": "^2.9.8"
   }
 }

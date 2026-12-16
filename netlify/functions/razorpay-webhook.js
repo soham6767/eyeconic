@@ -1,12 +1,12 @@
 // Netlify Function: Signed Razorpay Webhook handler for asynchronous payment.captured reliability
-const crypto = require("crypto");
 const {
   jsonResponse,
   safeJsonParse,
   getSupabaseServerConfig,
   decrementOrderStock,
   saveOrderIdempotently,
-  sendServerOrderEmail
+  sendServerOrderEmail,
+  validateWebhookSignature
 } = require("./_security");
 
 function parseCompactItems(rawCompact) {
@@ -44,10 +44,13 @@ exports.handler = async (event) => {
     return jsonResponse(400, { error: "Invalid webhook signature format" });
   }
 
-  const expectedSig = crypto.createHmac("sha256", webhookSecret).update(rawBody).digest("hex");
-  const actualBuf = Buffer.from(signature.toLowerCase(), "utf8");
-  const expectedBuf = Buffer.from(expectedSig, "utf8");
-  if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+  let isWebhookValid = false;
+  try {
+    isWebhookValid = validateWebhookSignature(rawBody, signature.toLowerCase(), webhookSecret);
+  } catch {
+    isWebhookValid = false;
+  }
+  if (!isWebhookValid) {
     return jsonResponse(401, { error: "Webhook signature verification failed" });
   }
 

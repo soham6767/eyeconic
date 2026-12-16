@@ -2646,6 +2646,18 @@
         order_id: rzpOrder.razorpayOrderId,
         prefill: { name, email, contact: phone },
         notes: { eyeconic_order_id: serverOrderId },
+        config: {
+          display: {
+            blocks: {
+              upi_block: {
+                name: "Pay using UPI / UPI ID",
+                instruments: [{ method: "upi", flows: ["collect", "intent", "qr"] }]
+              }
+            },
+            sequence: ["block.upi_block"],
+            preferences: { show_default_blocks: true }
+          }
+        },
         theme: { color: "#471D1F" },
         modal: {
           ondismiss: () => {

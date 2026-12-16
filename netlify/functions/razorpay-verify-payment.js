@@ -1,5 +1,5 @@
 // Netlify Function: Cryptographically verify Razorpay signature + live captured status + atomic Supabase order save
-const crypto = require("crypto");
+const security = require("./_security");
 const {
   jsonResponse,
   resolveRequestOrigin,
@@ -12,23 +12,23 @@ const {
   getSupabaseServerConfig,
   decrementOrderStock,
   saveOrderIdempotently,
-  sendServerOrderEmail
-} = require("./_security");
+  sendServerOrderEmail,
+  validatePaymentVerification
+} = security;
 
 const RAZORPAY_ORDER_RE = /^order_[A-Za-z0-9]{1,40}$/;
 const RAZORPAY_PAYMENT_RE = /^pay_[A-Za-z0-9]{1,40}$/;
 const HEX_SIGNATURE_RE = /^[a-f0-9]{64}$/i;
 
 async function verifyCapturedPaymentWithRazorpay(paymentId, expectedOrderId, expectedAmountPaise, keyId, keySecret) {
-  const authToken = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
-  const rzpRes = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`, {
-    method: "GET",
-    headers: {
-      Authorization: `Basic ${authToken}`
-    }
-  });
-  let payment = await rzpRes.json().catch(() => null);
-  if (!rzpRes.ok || !payment || !payment.id) {
+  const rzp = security.createRazorpayClient(keyId, keySecret);
+  let payment = null;
+  try {
+    payment = await rzp.payments.fetch(paymentId);
+  } catch {
+    return { ok: false, error: "Could not confirm payment status with Razorpay" };
+  }
+  if (!payment || !payment.id) {
     return { ok: false, error: "Could not confirm payment status with Razorpay" };
   }
   if (payment.id !== paymentId || payment.order_id !== expectedOrderId) {
@@ -40,22 +40,15 @@ async function verifyCapturedPaymentWithRazorpay(paymentId, expectedOrderId, exp
 
   // If payment landed as authorized (manual capture setting), capture immediately and verify captured status
   if (payment.status === "authorized") {
-    const capRes = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/capture`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Basic ${authToken}`
-      },
-      body: JSON.stringify({
-        amount: Number(expectedAmountPaise),
-        currency: "INR"
-      })
-    });
-    const capData = await capRes.json().catch(() => null);
-    if (!capRes.ok || !capData || capData.status !== "captured") {
+    try {
+      const capData = await rzp.payments.capture(paymentId, Number(expectedAmountPaise), "INR");
+      if (!capData || capData.status !== "captured") {
+        return { ok: false, error: "Payment could not be captured yet" };
+      }
+      payment = capData;
+    } catch {
       return { ok: false, error: "Payment could not be captured yet" };
     }
-    payment = capData;
   }
 
   if (payment.status !== "captured") {
@@ -130,14 +123,16 @@ exports.handler = async (event) => {
     return jsonResponse(400, { verified: false, error: "Order ID does not match checkout session" }, requestOrigin);
   }
 
-  const expectedHex = crypto
-    .createHmac("sha256", keySecret)
-    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-    .digest("hex");
-
-  const actualBuf = Buffer.from(razorpaySignature.toLowerCase(), "utf8");
-  const expectedBuf = Buffer.from(expectedHex, "utf8");
-  const isSigValid = actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+  let isSigValid = false;
+  try {
+    isSigValid = validatePaymentVerification(
+      { order_id: razorpayOrderId, payment_id: razorpayPaymentId },
+      razorpaySignature.toLowerCase(),
+      keySecret
+    );
+  } catch {
+    isSigValid = false;
+  }
 
   if (!isSigValid) {
     return jsonResponse(400, { verified: false, error: "Payment signature verification failed" }, requestOrigin);
