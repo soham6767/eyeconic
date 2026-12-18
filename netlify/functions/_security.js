@@ -31,8 +31,8 @@ const BUNDLE_VIBES = [
     slugs: ["star-double-layer-stainless-steel-bracelet", "new-y2k-adjustable-ring-e", "silver-dolphin-pendant"]
   },
   {
-    id: "under99",
-    label: "Under ₹99 Steals",
+    id: "under199",
+    label: "Under ₹199 Steals",
     slugs: ["rhinestone-bracelet-pink-stone", "y2k-bow-earring", "angel-heart-y2k-pendant"]
   },
   {

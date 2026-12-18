@@ -1867,7 +1867,7 @@
     "price": 199,
     "original_price": 299,
     "stock": 10,
-    "primary_category": "ear-rings",
+    "primary_category": "nose-ring",
     "extra_categories": [
       "nose-ring"
     ],
@@ -1893,7 +1893,7 @@
     "price": 149,
     "original_price": null,
     "stock": 10,
-    "primary_category": "ear-rings",
+    "primary_category": "nose-ring",
     "extra_categories": [
       "nose-ring"
     ],
@@ -1918,7 +1918,7 @@
     "price": 149,
     "original_price": null,
     "stock": 1,
-    "primary_category": "ear-rings",
+    "primary_category": "nose-ring",
     "extra_categories": [
       "nose-ring"
     ],
@@ -1943,7 +1943,7 @@
     "price": 149,
     "original_price": null,
     "stock": 1,
-    "primary_category": "ear-rings",
+    "primary_category": "nose-ring",
     "extra_categories": [
       "nose-ring"
     ],
@@ -1968,7 +1968,7 @@
     "price": 149,
     "original_price": null,
     "stock": 10,
-    "primary_category": "ear-rings",
+    "primary_category": "nose-ring",
     "extra_categories": [
       "nose-ring"
     ],
@@ -1993,7 +1993,7 @@
     "price": 299,
     "original_price": null,
     "stock": 10,
-    "primary_category": "bracelets",
+    "primary_category": "waist-chain",
     "extra_categories": [
       "waist-chain"
     ],
@@ -3114,7 +3114,7 @@
     "price": 1999,
     "original_price": 2500,
     "stock": 3,
-    "primary_category": "charms",
+    "primary_category": "hamper",
     "extra_categories": [
       "customised-hampers"
     ],

@@ -736,7 +736,17 @@ test("track-order, contact-submit, and admin ticket-reply enforce validation, DB
     assert.deepEqual(dataJs.products, []);
     const seedCatalog = JSON.parse(fs.readFileSync(path.join(__dirname, "../scripts/seed-catalog.json"), "utf8"));
     assert.ok(seedCatalog.length >= 100);
-    const allowedCats = new Set(["rings", "necklace", "pendant", "charms", "ear-rings", "bracelets"]);
+    const allowedCats = new Set([
+      "rings",
+      "necklace",
+      "pendant",
+      "charms",
+      "ear-rings",
+      "bracelets",
+      "nose-ring",
+      "waist-chain",
+      "hamper"
+    ]);
     const allowedAud = new Set(["men", "women", "unisex"]);
     seedCatalog.forEach((p) => {
       assert.ok(allowedCats.has(p.primary_category), `Bad primary_category for ${p.slug}`);
@@ -1400,5 +1410,166 @@ test("Customer auth (verifySupabaseUser), schema, header links, PDP Swiper, Canv
     process.env.SUPABASE_URL = prevUrl;
     process.env.SUPABASE_SECRET_KEY = prevSec;
     process.env.SUPABASE_JWKS_URL = prevJwks;
+  }
+});
+
+test("v3 security hardening: create-order binds JWT email, contact fails closed in prod, and auth/schema protections hold", async () => {
+  const prevId = process.env.RAZORPAY_KEY_ID;
+  const prevSec = process.env.RAZORPAY_KEY_SECRET;
+  const prevSupa = process.env.SUPABASE_SECRET_KEY;
+  const prevDev = process.env.EYECONIC_DEV;
+  const prevTsSec = process.env.TURNSTILE_SECRET_KEY;
+  const prevFetch = global.fetch;
+  const prevCreateRzpClient = security.createRazorpayClient;
+
+  process.env.RAZORPAY_KEY_ID = TEST_KEY_ID;
+  process.env.RAZORPAY_KEY_SECRET = TEST_SECRET;
+  process.env.SUPABASE_SECRET_KEY = "test_service_role_key";
+
+  let razorpayRequestBody = null;
+  let pendingOrderBody = null;
+  global.fetch = async (url, opts) => {
+    if (String(url).includes("/rest/v1/rpc/check_rate_limit")) {
+      return { ok: true, status: 200, json: async () => true };
+    }
+    if (String(url).includes("/auth/v1/user")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ id: "cust-uuid-9", email: "verified-user@example.com", app_metadata: {} })
+      };
+    }
+    if (String(url).includes("/rest/v1/products")) {
+      return mockProductsFetchResponse(url);
+    }
+    if (String(url).includes("/rest/v1/pending_orders") && opts.method === "POST") {
+      pendingOrderBody = JSON.parse(opts.body);
+      return { ok: true, status: 201, json: async () => ({}) };
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  };
+  security.createRazorpayClient = () => ({
+    orders: {
+      create: async (payload) => {
+        razorpayRequestBody = payload;
+        return { id: "order_TESTEMAILBIND1", amount: payload.amount, currency: "INR" };
+      }
+    }
+  });
+
+  try {
+    // 1. Spoofed customer.email in checkout body must be overridden by authenticated Supabase JWT email
+    const orderRes = await createOrderFn.handler({
+      httpMethod: "POST",
+      headers: {
+        origin: TRUSTED_ORIGIN,
+        authorization: "Bearer valid-customer-jwt",
+        "x-nf-client-connection-ip": "10.0.0.21"
+      },
+      body: JSON.stringify({
+        items: [{ slug: "star-promise-necklace", qty: 1 }],
+        customer: {
+          name: "Meera",
+          email: "spoofed-victim@attacker.example",
+          phone: "9876543210",
+          street: "12 MG Road",
+          city: "Pune",
+          state: "Maharashtra",
+          pincode: "411001"
+        }
+      })
+    });
+    assert.equal(orderRes.statusCode, 200);
+    const orderBody = JSON.parse(orderRes.body);
+    assert.equal(pendingOrderBody.email, "verified-user@example.com");
+    assert.equal(razorpayRequestBody.notes.customer_email, "verified-user@example.com");
+    const decoded = security.verifyOrderToken(orderBody.orderToken, security.getOrderTokenSecret(TEST_SECRET));
+    assert.equal(decoded.valid, true);
+    assert.equal(decoded.data.customer.email, "verified-user@example.com");
+
+    // 2. contact-submit fails closed with 503 outside dev mode if TURNSTILE_SECRET_KEY is missing
+    delete process.env.EYECONIC_DEV;
+    delete process.env.TURNSTILE_SECRET_KEY;
+    const prodFailClosed = await contactFn.handler({
+      httpMethod: "POST",
+      headers: { origin: TRUSTED_ORIGIN, "x-nf-client-connection-ip": "10.0.0.22" },
+      body: JSON.stringify({
+        name: "Riya",
+        email: "riya@example.com",
+        subject: "Help needed",
+        message: "Testing fail-closed turnstile verification."
+      })
+    });
+    assert.equal(prodFailClosed.statusCode, 503);
+
+    // 3. Schema hardening checks
+    const schemaSql = fs.readFileSync(path.join(__dirname, "../supabase-schema.sql"), "utf8");
+    assert.ok(schemaSql.includes("idx_customer_profiles_username_lower"));
+    assert.ok(schemaSql.includes("guard_customer_profile_email"));
+    assert.ok(schemaSql.includes("'nose-ring','waist-chain','hamper'"));
+    assert.ok(schemaSql.includes("delete from public.pending_orders"));
+    assert.ok(schemaSql.includes("delete from public.rate_limits"));
+
+    // 4. Support / auth / Under ₹199 / 9 categories / 20 themes / Recs & Filter v3 contracts
+    const indexHtml = fs.readFileSync(path.join(__dirname, "../public/index.html"), "utf8");
+    assert.equal(indexHtml.includes("/admin?tab=ticket"), false);
+
+    const dataJs = require("../public/data.js");
+    assert.equal(dataJs.coreCategories.length, 9);
+    assert.ok(dataJs.coreCategories.some((c) => c.slug === "nose-ring"));
+    assert.ok(dataJs.coreCategories.some((c) => c.slug === "waist-chain"));
+    assert.ok(dataJs.coreCategories.some((c) => c.slug === "hamper"));
+    assert.equal(dataJs.themes.length, 20);
+    assert.ok(dataJs.categories.some((c) => c.slug === "under-199"));
+    assert.equal(dataJs.categories.some((c) => c.slug === "under-99"), false);
+    assert.ok(dataJs.bundleVibes.some((b) => b.id === "under199"));
+    const securityJs = fs.readFileSync(path.join(__dirname, "../netlify/functions/_security.js"), "utf8");
+    assert.ok(securityJs.includes('id: "under199"'));
+    assert.equal(securityJs.includes('id: "under99"'), false);
+
+    // Runtime verification: under199 bundle slugs trigger server-side BUNDLE10 (10% discount)
+    const under199Catalog = [
+      { slug: "rhinestone-bracelet-pink-stone", name: "Rhinestone bracelet", price: 149, stock: 5, is_active: true },
+      { slug: "y2k-bow-earring", name: "Y2K bow earring", price: 129, stock: 5, is_active: true },
+      { slug: "angel-heart-y2k-pendant", name: "Angel heart pendant", price: 159, stock: 5, is_active: true }
+    ];
+    global.fetch = async (url) => {
+      if (String(url).includes("/rest/v1/products")) {
+        return { ok: true, status: 200, json: async () => under199Catalog };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+    const under199Res = await security.computeServerOrder(
+      under199Catalog.map((item) => ({ slug: item.slug, qty: 1 })),
+      ""
+    );
+    assert.equal(under199Res.error, undefined);
+    assert.equal(under199Res.pricing.subtotal, 437);
+    assert.equal(under199Res.pricing.couponCode, "BUNDLE10");
+    assert.equal(under199Res.pricing.discountPercent, 10);
+
+    const appJs = fs.readFileSync(path.join(__dirname, "../public/app.js"), "utf8");
+    assert.ok(appJs.includes('minlength="8"'));
+    assert.ok(appJs.includes("loginForgotPasswordBtn"));
+    assert.ok(appJs.includes("renderResetPassword"));
+    assert.ok(appJs.includes("/auth/v1/recover"));
+    assert.ok(appJs.includes("getPdpRecommendationShelves"));
+    assert.ok(appJs.includes("Similar Styles"));
+    assert.ok(appJs.includes("Complete the Look"));
+    assert.ok(appJs.includes("syncListingChromeAndUrl"));
+    assert.ok(appJs.includes("partialThemeMatchNote"));
+    assert.ok(appJs.includes("400-plus"));
+    assert.ok(appJs.includes("under-199"));
+    assert.equal(appJs.includes("adminAuthTabTickets"), false);
+  } finally {
+    global.fetch = prevFetch;
+    security.createRazorpayClient = prevCreateRzpClient;
+    process.env.RAZORPAY_KEY_ID = prevId;
+    process.env.RAZORPAY_KEY_SECRET = prevSec;
+    process.env.SUPABASE_SECRET_KEY = prevSupa;
+    if (prevDev === undefined) delete process.env.EYECONIC_DEV;
+    else process.env.EYECONIC_DEV = prevDev;
+    if (prevTsSec === undefined) delete process.env.TURNSTILE_SECRET_KEY;
+    else process.env.TURNSTILE_SECRET_KEY = prevTsSec;
   }
 });

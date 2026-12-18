@@ -1,7 +1,7 @@
 const EYECONIC_DATA = (() => {
   const CDN_BASE = "https://cdn.xpress.site/6a05cec8e6a230b809cfbbda/";
 
-  // 6 mandatory core categories stored in Supabase public.products.primary_category
+  // 9 mandatory core categories stored in Supabase public.products.primary_category
   const coreCategories = [
     {
       slug: "rings",
@@ -30,7 +30,7 @@ const EYECONIC_DATA = (() => {
     {
       slug: "ear-rings",
       name: "Earrings",
-      subtitle: "Dainty hoops, classic studs, piercings & nose rings",
+      subtitle: "Dainty hoops, classic studs & statement earrings",
       image: CDN_BASE + "6a068f25cf23dc0548027f21"
     },
     {
@@ -38,10 +38,28 @@ const EYECONIC_DATA = (() => {
       name: "Bracelets",
       subtitle: "Tulip bracelets, tennis chains, anklets, bangles & steel cuffs",
       image: CDN_BASE + "6a0e9f94246270f64eceff2d"
+    },
+    {
+      slug: "nose-ring",
+      name: "Nose Rings",
+      subtitle: "Minimalist stainless steel nose rings & piercings",
+      image: CDN_BASE + "6a5e02cb7e07639d2a8d820a"
+    },
+    {
+      slug: "waist-chain",
+      name: "Waist Chains",
+      subtitle: "Sleek stainless steel snake & layered waist chains",
+      image: CDN_BASE + "6a575eaee20a515271fd525a"
+    },
+    {
+      slug: "hamper",
+      name: "Hampers",
+      subtitle: "Curated multi-piece stainless steel jewellery gift hampers",
+      image: CDN_BASE + "6a60558e7db84e638708c216"
     }
   ];
 
-  // Official storefront themes for filtering, admin tagging & recommendation scoring
+  // Official storefront themes (20 total) for filtering, admin tagging & recommendation scoring
   const themes = [
     "Minimalist",
     "Aesthetic",
@@ -53,7 +71,16 @@ const EYECONIC_DATA = (() => {
     "Luxury",
     "Trending",
     "Y2K",
-    "Party"
+    "Party",
+    "Rose Gold",
+    "Oxidised",
+    "Pearl",
+    "Kundan / Stone",
+    "Boho",
+    "Coquette",
+    "Streetwear",
+    "Festive / Wedding",
+    "Gifting"
   ];
 
   // Extra collections & specialty sub-collections preserved via extra_categories
@@ -65,9 +92,9 @@ const EYECONIC_DATA = (() => {
       image: CDN_BASE + "6affdb971d24408c921dfed0"
     },
     {
-      slug: "under-99",
-      name: "Under ₹99",
-      subtitle: "Everyday steals starting at ₹45",
+      slug: "under-199",
+      name: "Under ₹199",
+      subtitle: "Everyday steals priced ₹199 & under",
       image: CDN_BASE + "6b0e746718f832d44fc92575"
     },
     {
@@ -107,24 +134,6 @@ const EYECONIC_DATA = (() => {
       image: CDN_BASE + "6a0d7b584d52b65e69a45aa7"
     },
     {
-      slug: "nose-ring",
-      name: "Nose Ring",
-      subtitle: "Minimalist stainless steel nose piercings",
-      image: CDN_BASE + "6a5e02cb7e07639d2a8d820a"
-    },
-    {
-      slug: "waist-chain",
-      name: "Waist Chain",
-      subtitle: "Sleek stainless steel snake waist chains",
-      image: CDN_BASE + "6a575eaee20a515271fd525a"
-    },
-    {
-      slug: "customised-hampers",
-      name: "Customised Hampers",
-      subtitle: "Curated multi-piece stainless steel gift hampers",
-      image: CDN_BASE + "6a60558e7db84e638708c216"
-    },
-    {
       slug: "bag-charm-keychain",
       name: "Bag Charm & Keychain",
       subtitle: "Playful Y2K bag charms & keychains",
@@ -140,13 +149,13 @@ const EYECONIC_DATA = (() => {
 
   const categories = [
     ...coreCategories,
-    extraCollections[1], // Under ₹99
-    extraCollections[2], // Tulip Bracelets
-    extraCollections[3], // Anklets
-    extraCollections[7], // Jewellery Box
-    extraCollections[6], // Bangles
-    extraCollections[4]  // Hair Accessories
-  ];
+    extraCollections.find((c) => c.slug === "under-199"),
+    extraCollections.find((c) => c.slug === "tulip-bracelets"),
+    extraCollections.find((c) => c.slug === "anklets"),
+    extraCollections.find((c) => c.slug === "jewellery-box"),
+    extraCollections.find((c) => c.slug === "bangles"),
+    extraCollections.find((c) => c.slug === "hair-accessories")
+  ].filter(Boolean);
 
   const mensCollectionCategory = {
     slug: "mens-accessories",
@@ -203,7 +212,7 @@ const EYECONIC_DATA = (() => {
     }
   ];
 
-  // Navbar driven by the 6 core categories plus Best Selling and Men/Women audience views
+  // Navbar driven by the 9 core categories plus Best Selling and Men/Women audience views
   const navItems = [
     { key: "home", label: "Home", href: "/" },
     { key: "bestsellers", label: "Best Selling", href: "/products?category=bestsellers" },
@@ -213,6 +222,9 @@ const EYECONIC_DATA = (() => {
     { key: "charms", label: "Charms", href: "/products?category=charms" },
     { key: "ear-rings", label: "Earrings", href: "/products?category=ear-rings" },
     { key: "bracelets", label: "Bracelets", href: "/products?category=bracelets" },
+    { key: "nose-ring", label: "Nose Rings", href: "/products?category=nose-ring" },
+    { key: "waist-chain", label: "Waist Chains", href: "/products?category=waist-chain" },
+    { key: "hamper", label: "Hampers", href: "/products?category=hamper" },
     { key: "women", label: "Women", href: "/products?audience=women" },
     { key: "men", label: "Men", href: "/products?audience=men" }
   ];
@@ -229,8 +241,8 @@ const EYECONIC_DATA = (() => {
       slugs: ["star-double-layer-stainless-steel-bracelet", "new-y2k-adjustable-ring-e", "silver-dolphin-pendant"]
     },
     {
-      id: "under99",
-      label: "Under ₹99 Steals",
+      id: "under199",
+      label: "Under ₹199 Steals",
       slugs: ["rhinestone-bracelet-pink-stone", "y2k-bow-earring", "angel-heart-y2k-pendant"]
     },
     {

@@ -14,7 +14,16 @@
       "Luxury",
       "Trending",
       "Y2K",
-      "Party"
+      "Party",
+      "Rose Gold",
+      "Oxidised",
+      "Pearl",
+      "Kundan / Stone",
+      "Boho",
+      "Coquette",
+      "Streetwear",
+      "Festive / Wedding",
+      "Gifting"
     ],
     categories = [],
     mensCollectionCategory,
@@ -38,21 +47,41 @@
   const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
   const ALLOWED_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 
-  const CORE_CATEGORY_SLUGS = new Set(["rings", "necklace", "pendant", "charms", "ear-rings", "bracelets"]);
+  const CORE_CATEGORY_SLUGS = new Set([
+    "rings",
+    "necklace",
+    "pendant",
+    "charms",
+    "ear-rings",
+    "bracelets",
+    "nose-ring",
+    "waist-chain",
+    "hamper"
+  ]);
   const CATEGORY_ALIAS_MAP = {
     necklaces: "necklace",
     pendants: "pendant",
     earrings: "ear-rings",
-    "bracelets-1": "bracelets"
+    "bracelets-1": "bracelets",
+    nosering: "nose-ring",
+    "nose-rings": "nose-ring",
+    waistchain: "waist-chain",
+    "waist-chains": "waist-chain",
+    hampers: "hamper",
+    "customised-hampers": "hamper",
+    "under-99": "under-199"
   };
 
   const CATEGORY_SYNERGY_PAIRS = {
-    necklace: new Set(["pendant", "ear-rings"]),
-    pendant: new Set(["necklace", "charms"]),
-    "ear-rings": new Set(["necklace"]),
-    rings: new Set(["bracelets"]),
-    bracelets: new Set(["rings", "charms"]),
-    charms: new Set(["bracelets", "pendant"])
+    necklace: new Set(["pendant", "ear-rings", "nose-ring", "hamper"]),
+    pendant: new Set(["necklace", "charms", "bracelets"]),
+    "ear-rings": new Set(["necklace", "nose-ring", "rings"]),
+    rings: new Set(["bracelets", "ear-rings", "hamper"]),
+    bracelets: new Set(["rings", "charms", "waist-chain", "hamper"]),
+    charms: new Set(["bracelets", "pendant", "waist-chain"]),
+    "nose-ring": new Set(["ear-rings", "necklace", "waist-chain"]),
+    "waist-chain": new Set(["bracelets", "charms", "nose-ring"]),
+    hamper: new Set(["necklace", "rings", "bracelets", "charms"])
   };
 
   const STORE_COUPONS = [
@@ -77,18 +106,15 @@
 
   const EXTRA_COLLECTION_OPTIONS = [
     { slug: "bestsellers", label: "Best Selling" },
-    { slug: "under-99", label: "Under ₹99" },
+    { slug: "under-199", label: "Under ₹199" },
     { slug: "tulip-bracelets", label: "Tulip Bracelets" },
     { slug: "anklets", label: "Anklets" },
     { slug: "bangles", label: "Bangles" },
     { slug: "hair-accessories", label: "Hair Accessories" },
     { slug: "gift-box", label: "Gift Box" },
     { slug: "jewellery-box", label: "Jewellery Box" },
-    { slug: "nose-ring", label: "Nose Ring" },
-    { slug: "waist-chain", label: "Waist Chain" },
     { slug: "bag-charm-keychain", label: "Bag Charm & Keychain" },
-    { slug: "arm-cuff", label: "Arm Cuff" },
-    { slug: "customised-hampers", label: "Customised Hampers" }
+    { slug: "arm-cuff", label: "Arm Cuff" }
   ];
 
   const TICKET_ISSUE_CATEGORIES = [
@@ -317,8 +343,12 @@
     const images = rawImgs.map(sanitizeImageUrl).filter(Boolean);
     if (images.length === 0) images.push("/assets/eyeconic-logo.jpg");
 
-    const categoriesSet = new Set([primaryCategory, ...extraCategories]);
-    if (price > 0 && price <= 99) categoriesSet.add("under-99");
+    const categoriesSet = new Set([primaryCategory]);
+    extraCategories.forEach((c) => {
+      const clean = normalizeCategorySlug(c);
+      if (clean) categoriesSet.add(clean);
+    });
+    if (price > 0 && price <= 199) categoriesSet.add("under-199");
 
     const derivedMaterial = lower.includes("stainless")
       ? "316L Anti-Tarnish Stainless Steel"
@@ -337,7 +367,13 @@
           ? "Adjustable Free Size (Comfort Fit)"
           : primaryCategory === "necklace"
             ? "Standard Everyday Chain Length (~45 cm)"
-            : "Standard Everyday Fit";
+            : primaryCategory === "nose-ring"
+              ? "Free Fit Piercing / Clip-On Gauge"
+              : primaryCategory === "waist-chain"
+                ? "Adjustable Waist Chain (26–38 in)"
+                : primaryCategory === "hamper"
+                  ? "Curated Multi-Piece Gift Set"
+                  : "Standard Everyday Fit";
 
     const description = String(raw.description || "").trim() ||
       `${name} crafted for effortless daily wear and gifting. Lightweight, photogenic finish designed to pair seamlessly with casual or festive outfits.`;
@@ -433,8 +469,8 @@
     return true;
   }
 
-  // --- Theme & Audience Recommendation Engine ---
-  function scoreRecommendation(current, candidate) {
+  // --- Normalized 100-Point Theme, Synergy & Audience Recommendation Engine ---
+  function scoreRecommendation(current, candidate, mode = "mixed") {
     if (!current || !candidate) return { eligible: false, score: -1, reasons: ["Missing product"], matchedThemes: [] };
     if (candidate.slug === current.slug) return { eligible: false, score: -1, reasons: ["Current item"], matchedThemes: [] };
     if (candidate.isActive === false) return { eligible: false, score: -1, reasons: ["Inactive listing"], matchedThemes: [] };
@@ -448,57 +484,104 @@
       return { eligible: false, score: -1, reasons: ["Excluded: Men-only item on Women's product"], matchedThemes: [] };
     }
 
+    const curThemesMap = new Map(
+      (current.themes || []).map((t) => [String(t).trim().toLowerCase(), String(t).trim()])
+    );
+    const candThemeKeys = new Set(
+      (candidate.themes || []).map((t) => String(t).trim().toLowerCase()).filter(Boolean)
+    );
+    const matchedThemes = [];
+    candThemeKeys.forEach((key) => {
+      if (curThemesMap.has(key)) {
+        matchedThemes.push(curThemesMap.get(key));
+      }
+    });
+
+    const sameCat = candidate.primaryCategory === current.primaryCategory;
+    const isSynergy = Boolean(
+      CATEGORY_SYNERGY_PAIRS[current.primaryCategory] &&
+      CATEGORY_SYNERGY_PAIRS[current.primaryCategory].has(candidate.primaryCategory)
+    );
+    const curHasGifting = curThemesMap.has("gifting");
+    const isGiftingHamperCrossSell = curHasGifting && candidate.primaryCategory === "hamper";
+
+    if (mode === "similar") {
+      if (!sameCat) {
+        return { eligible: false, score: -1, reasons: ["Different category"], matchedThemes };
+      }
+    } else if (mode === "cross-sell") {
+      if (sameCat || (!isSynergy && !isGiftingHamperCrossSell)) {
+        return { eligible: false, score: -1, reasons: ["Not a complementary cross-sell pair"], matchedThemes };
+      }
+    }
+
     let score = 0;
     const reasons = [];
 
-    // Audience score (+25 exact, +20 compatible unisex/cross-fit)
-    const audPts = candidate.audience === current.audience ? 25 : 20;
+    // 1. Audience Fit (max 15)
+    const audPts = candidate.audience === current.audience ? 15 : 11;
     score += audPts;
     reasons.push(`Audience (${getAudienceLabel(candidate.audience)}) +${audPts}`);
 
-    // Shared Theme Tags (+30 per match)
-    const currentThemesMap = new Map(
-      (current.themes || []).map((t) => [String(t).trim().toLowerCase(), String(t).trim()])
-    );
-    const matchedThemes = [];
-    (candidate.themes || []).forEach((t) => {
-      const key = String(t).trim().toLowerCase();
-      if (currentThemesMap.has(key) && !matchedThemes.some((m) => m.toLowerCase() === key)) {
-        matchedThemes.push(currentThemesMap.get(key));
-      }
-    });
-    if (matchedThemes.length > 0) {
-      const themePts = matchedThemes.length * 30;
+    // 2. Theme Jaccard Similarity (max 35)
+    const unionSize = new Set([...curThemesMap.keys(), ...candThemeKeys]).size;
+    if (unionSize > 0 && matchedThemes.length > 0) {
+      const themePts = Math.round((matchedThemes.length / unionSize) * 35);
       score += themePts;
       reasons.push(`Themes: ${matchedThemes.join(", ")} (+${themePts})`);
     }
 
-    // Category Synergy (+15 same, +12 natural cross-sell pair)
-    if (candidate.primaryCategory === current.primaryCategory) {
-      score += 15;
-      reasons.push(`Same Category (${getCoreCategoryName(candidate.primaryCategory)}) +15`);
-    } else if (
-      CATEGORY_SYNERGY_PAIRS[current.primaryCategory] &&
-      CATEGORY_SYNERGY_PAIRS[current.primaryCategory].has(candidate.primaryCategory)
-    ) {
-      score += 12;
-      reasons.push(`Cross-Sell Pair (${getCoreCategoryName(current.primaryCategory)} ↔ ${getCoreCategoryName(candidate.primaryCategory)}) +12`);
+    // 3. Category & Cross-Sell Synergy (max 25)
+    if (mode === "similar") {
+      score += 25;
+      reasons.push(`Same Category (${getCoreCategoryName(candidate.primaryCategory)}) +25`);
+    } else if (mode === "cross-sell") {
+      score += 25;
+      reasons.push(
+        isGiftingHamperCrossSell
+          ? "Gifting Hamper Pair +25"
+          : `Complete the Look (${getCoreCategoryName(current.primaryCategory)} ↔ ${getCoreCategoryName(candidate.primaryCategory)}) +25`
+      );
+    } else if (isSynergy || isGiftingHamperCrossSell) {
+      score += 25;
+      reasons.push(`Cross-Sell Pair (${getCoreCategoryName(current.primaryCategory)} ↔ ${getCoreCategoryName(candidate.primaryCategory)}) +25`);
+    } else if (sameCat) {
+      score += 22;
+      reasons.push(`Same Category (${getCoreCategoryName(candidate.primaryCategory)}) +22`);
     }
 
-    // Price Tier (+10 if within ±40% of opened product price)
-    if (current.price > 0 && Math.abs(candidate.price - current.price) <= current.price * 0.4) {
-      score += 10;
-      reasons.push("Price Tier ±40% (+10)");
+    // 4. Smooth Price Proximity within ±60% (max 15)
+    if (current.price > 0) {
+      const ratio = Math.abs(candidate.price - current.price) / (current.price * 0.6);
+      const pricePts = Math.round(15 * Math.max(0, 1 - ratio));
+      if (pricePts > 0) {
+        score += pricePts;
+        reasons.push(`Price Fit +${pricePts}`);
+      }
+    }
+
+    // 5. Material Finish / Bestseller / Healthy Stock boost (max 10)
+    if (current.material && candidate.material === current.material) {
+      score += 5;
+      reasons.push("Matching Finish +5");
+    }
+    if (BESTSELLERS_SLUGS.includes(candidate.slug) || candidate.isNew) {
+      score += 3;
+      reasons.push("Trending / New +3");
+    }
+    if (candidate.stock >= 5) {
+      score += 2;
+      reasons.push("Healthy Stock +2");
     }
 
     return { eligible: true, score, reasons, matchedThemes };
   }
 
-  function getRecommendedProducts(currentProduct, limit = 4, sourcePool = catalogProducts) {
+  function getRecommendedProducts(currentProduct, limit = 4, sourcePool = catalogProducts, mode = "mixed") {
     if (!currentProduct) return [];
     const scored = sourcePool
       .map((candidate) => {
-        const evalRes = scoreRecommendation(currentProduct, candidate);
+        const evalRes = scoreRecommendation(currentProduct, candidate, mode);
         return { product: candidate, ...evalRes };
       })
       .filter((entry) => entry.eligible);
@@ -511,6 +594,40 @@
     });
 
     return scored.slice(0, limit);
+  }
+
+  function getPdpRecommendationShelves(product, sourcePool = catalogProducts) {
+    if (!product) return { similar: [], crossSell: [] };
+    const similar = getRecommendedProducts(product, 4, sourcePool, "similar");
+    const similarSlugs = new Set(similar.map((e) => e.product.slug));
+    const crossPool = getRecommendedProducts(product, 16, sourcePool, "cross-sell").filter(
+      (e) => !similarSlugs.has(e.product.slug)
+    );
+
+    const picked = [];
+    const pickedSlugs = new Set();
+    const catCounts = new Map();
+    for (const entry of crossPool) {
+      if (picked.length >= 4) break;
+      const cat = entry.product.primaryCategory;
+      const count = catCounts.get(cat) || 0;
+      if (count < 2) {
+        picked.push(entry);
+        pickedSlugs.add(entry.product.slug);
+        catCounts.set(cat, count + 1);
+      }
+    }
+    if (picked.length < 4) {
+      for (const entry of crossPool) {
+        if (picked.length >= 4) break;
+        if (!pickedSlugs.has(entry.product.slug)) {
+          picked.push(entry);
+          pickedSlugs.add(entry.product.slug);
+        }
+      }
+    }
+
+    return { similar, crossSell: picked };
   }
 
   function getCartRecommendedProducts(cartItems, limit = 4) {
@@ -527,17 +644,20 @@
       let eligibleCount = 0;
 
       for (const anchor of anchors) {
-        const res = scoreRecommendation(anchor, candidate);
-        if (!res.eligible) return; // Keep compatible with all cart items' audience gate
+        const res = scoreRecommendation(anchor, candidate, "mixed");
+        if (!res.eligible) continue; // Skip incompatible anchor instead of discarding for mixed-gender carts
         eligibleCount += 1;
         totalScore += res.score;
         if (!bestEval || res.score > bestEval.score) bestEval = res;
       }
 
       if (eligibleCount > 0 && bestEval) {
+        let avgScore = totalScore / anchors.length;
+        if (candidate.audience === "unisex") avgScore += 6;
+        if (candidate.primaryCategory === "hamper") avgScore += 8;
         scoredMap.set(candidate.slug, {
           product: candidate,
-          score: totalScore / eligibleCount,
+          score: Math.round(avgScore),
           matchedThemes: bestEval.matchedThemes
         });
       }
@@ -1237,8 +1357,8 @@
                 <input type="email" id="signupEmail" required maxlength="150" autocomplete="email" placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
               </div>
               <div>
-                <label for="signupPassword" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Password (min 6 characters)</label>
-                <input type="password" id="signupPassword" required minlength="6" maxlength="128" autocomplete="new-password" placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+                <label for="signupPassword" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Password (min 8 characters)</label>
+                <input type="password" id="signupPassword" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
               </div>
               <p id="signupErrorBox" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
               <button type="submit" id="signupSubmitBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
@@ -1289,6 +1409,11 @@
 
       if (username.length < 2 || username.length > 40) {
         errBox.textContent = "Username must be 2 to 40 characters.";
+        errBox.classList.remove("hidden");
+        return;
+      }
+      if (password.length < 8) {
+        errBox.textContent = "Password must be at least 8 characters long.";
         errBox.classList.remove("hidden");
         return;
       }
@@ -1441,9 +1566,13 @@
                 <input type="email" id="loginPassEmail" required maxlength="150" autocomplete="email" placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
               </div>
               <div>
-                <label for="loginPassSecret" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Password</label>
-                <input type="password" id="loginPassSecret" required maxlength="128" autocomplete="current-password" placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+                <div class="flex items-center justify-between mb-1">
+                  <label for="loginPassSecret" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D]">Password</label>
+                  <button type="button" id="loginForgotPasswordBtn" class="text-[11px] font-ibm-plex-sans text-[#471D1F] underline cursor-pointer">Forgot Password?</button>
+                </div>
+                <input type="password" id="loginPassSecret" required minlength="8" maxlength="128" autocomplete="current-password" placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
               </div>
+              <p id="loginPassInfo" class="hidden text-xs font-ibm-plex-sans text-green-800 bg-green-50 border border-green-200 rounded p-2.5"></p>
               <p id="loginPassError" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
               <button type="submit" id="loginPassSubmitBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
                 Sign In with Password
@@ -1465,7 +1594,7 @@
 
               <form id="customerLoginOtpVerifyForm" class="hidden space-y-3.5">
                 <div class="rounded-lg bg-[#EEE2D4] border border-border p-3 text-xs font-ibm-plex-sans text-[#32191D]">
-                  Enter the 6-digit login code sent to <strong id="loginOtpEmailLabel"></strong>.
+                  If an account exists for <strong id="loginOtpEmailLabel"></strong>, a 6-digit login code has been sent.
                 </div>
                 <div>
                   <label for="loginOtpCode" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">6-Digit OTP Code</label>
@@ -1508,8 +1637,10 @@
     passForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const errBox = document.getElementById("loginPassError");
+      const infoBox = document.getElementById("loginPassInfo");
       const btn = document.getElementById("loginPassSubmitBtn");
       errBox.classList.add("hidden");
+      if (infoBox) infoBox.classList.add("hidden");
       btn.disabled = true;
       btn.textContent = "Signing In...";
       try {
@@ -1541,6 +1672,42 @@
       }
     });
 
+    const forgotBtn = document.getElementById("loginForgotPasswordBtn");
+    if (forgotBtn) {
+      forgotBtn.addEventListener("click", async () => {
+        const errBox = document.getElementById("loginPassError");
+        const infoBox = document.getElementById("loginPassInfo");
+        errBox.classList.add("hidden");
+        if (infoBox) infoBox.classList.add("hidden");
+        const email = document.getElementById("loginPassEmail").value.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+          errBox.textContent = "Enter your account email above first, then click Forgot Password.";
+          errBox.classList.remove("hidden");
+          return;
+        }
+        forgotBtn.disabled = true;
+        try {
+          await fetch(`${SUPABASE_URL}/auth/v1/recover`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              apikey: SUPABASE_KEY
+            },
+            body: JSON.stringify({ email })
+          });
+          if (infoBox) {
+            infoBox.textContent = "If an account exists for that email, a password recovery link has been sent.";
+            infoBox.classList.remove("hidden");
+          }
+        } catch {
+          errBox.textContent = "Unable to send password recovery link right now.";
+          errBox.classList.remove("hidden");
+        } finally {
+          forgotBtn.disabled = false;
+        }
+      });
+    }
+
     let otpEmail = "";
     const otpSendForm = document.getElementById("customerLoginOtpSendForm");
     const otpVerifyForm = document.getElementById("customerLoginOtpVerifyForm");
@@ -1566,12 +1733,14 @@
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           const rawMsg = String(data.msg || data.error_description || data.message || "");
-          if (rawMsg.toLowerCase().includes("signup") || res.status === 422) {
-            otpSendErr.innerHTML = `No account exists for this email yet. <a href="${escapeHtml(signupHref)}" data-link class="underline font-semibold">Create an account first</a>.`;
-            otpSendErr.classList.remove("hidden");
+          // Never reveal whether an email is registered (prevent account enumeration)
+          if (rawMsg.toLowerCase().includes("signup") || res.status === 422 || res.status === 400) {
+            document.getElementById("loginOtpEmailLabel").textContent = otpEmail;
+            otpSendForm.classList.add("hidden");
+            otpVerifyForm.classList.remove("hidden");
             return;
           }
-          throw new Error(rawMsg || "Could not send OTP code");
+          throw new Error(rawMsg || "Could not process OTP request right now");
         }
         document.getElementById("loginOtpEmailLabel").textContent = otpEmail;
         otpSendForm.classList.add("hidden");
@@ -2151,8 +2320,8 @@
                 <a href="/products?audience=men" data-link class="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-transparent border border-[#B09D8F]/65 hover:bg-[#EEE2D4]/15 text-[#EEE2D4] text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider transition-colors">
                   <span>Men (${mensCount})</span>
                 </a>
-                <a href="/products?category=under-99" data-link class="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-transparent border border-[#B09D8F]/45 hover:bg-[#EEE2D4]/15 text-[#D7C6B4] text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider transition-colors">
-                  <span>Under ₹99</span>
+                <a href="/products?category=under-199" data-link class="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-transparent border border-[#B09D8F]/45 hover:bg-[#EEE2D4]/15 text-[#D7C6B4] text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider transition-colors">
+                  <span>Under ₹199</span>
                 </a>
               </div>
             </div>
@@ -2361,11 +2530,14 @@
   function renderProductsListing(searchParams) {
     const rawCatSlug = (searchParams.get("category") || "").trim().toLowerCase();
     const rawAudience = (searchParams.get("audience") || "").trim().toLowerCase();
-    const initialTheme = (searchParams.get("theme") || "").trim();
+    const initialThemeRaw = (searchParams.get("theme") || "").trim();
+    const initialPriceParam = (searchParams.get("price") || "").trim().toLowerCase();
+    const initialSortParam = (searchParams.get("sort") || "").trim().toLowerCase();
     const query = (searchParams.get("q") || "").trim();
 
     let effectiveCategory = rawCatSlug;
     let initialAudience = ["men", "women", "unisex"].includes(rawAudience) ? rawAudience : "all";
+    let initialPriceRange = ["under-199", "200-399", "400-plus"].includes(initialPriceParam) ? initialPriceParam : "all";
 
     if (rawCatSlug === "mens-accessories") {
       effectiveCategory = "";
@@ -2383,60 +2555,87 @@
       effectiveCategory = normalizeCategorySlug(rawCatSlug);
     }
 
-    const category = getCategoryBySlug(rawCatSlug === "mens-accessories" || rawCatSlug.startsWith("mens-") ? rawCatSlug : effectiveCategory);
-    const isMensView = initialAudience === "men" && !query;
-    const isWomensView = initialAudience === "women" && !query;
-
-    let titleText = "All Jewellery";
-    let subtitleText = "Anti-tarnish rings, necklaces, pendants, charms, earrings & bracelets";
-    if (query) {
-      titleText = `Search: "${query}"`;
-      subtitleText = "Matching jewelry and accessories from Eyeconic";
-    } else if (category && rawCatSlug !== "mens-accessories" && rawCatSlug !== "womens-collection") {
-      titleText = category.fullName || category.name;
-      if (initialAudience === "men" && !rawCatSlug.startsWith("mens-")) {
-        titleText = `Men's ${titleText}`;
-      } else if (initialAudience === "women") {
-        titleText = `Women's ${titleText}`;
-      }
-      subtitleText = category.subtitle || "";
-    } else if (isMensView) {
-      titleText = (mensCollectionCategory && mensCollectionCategory.name) || "Men's Collection";
-      subtitleText = (mensCollectionCategory && mensCollectionCategory.subtitle) || "Includes Men & Unisex pieces";
-    } else if (isWomensView) {
-      titleText = (womensCollectionCategory && womensCollectionCategory.name) || "Women's Collection";
-      subtitleText = (womensCollectionCategory && womensCollectionCategory.subtitle) || "Includes Women & Unisex pieces";
-    } else if (initialAudience === "unisex") {
-      titleText = "Unisex Collection";
-      subtitleText = "Versatile everyday pieces crafted for everyone";
+    // Unify Under ₹199 price-tier category & sidebar price filter so changing price radio never gets trapped at 0
+    if (effectiveCategory === "under-199") {
+      effectiveCategory = "";
+      if (initialPriceRange === "all") initialPriceRange = "under-199";
     }
-
-    document.title = `${titleText} | Eyeconic`;
-
-    if (effectiveCategory === "bestsellers") setActiveNav("bestsellers");
-    else if (CORE_CATEGORY_SLUGS.has(effectiveCategory)) setActiveNav(effectiveCategory);
-    else if (initialAudience === "men") setActiveNav("men");
-    else if (initialAudience === "women") setActiveNav("women");
-    else setActiveNav("");
 
     const state = {
       audience: initialAudience,
-      selectedThemes: initialTheme ? [initialTheme] : [],
-      inStockOnly: false,
-      newArrivalsOnly: false,
-      priceRange: "all",
-      sortBy: "newest"
+      selectedThemes: initialThemeRaw
+        ? initialThemeRaw.split(",").map((s) => s.trim()).filter(Boolean)
+        : [],
+      inStockOnly: searchParams.get("instock") === "1",
+      newArrivalsOnly: searchParams.get("new") === "1",
+      priceRange: initialPriceRange,
+      sortBy: ["newest", "oldest", "price-asc", "price-desc", "name-asc", "name-desc"].includes(initialSortParam)
+        ? initialSortParam
+        : "newest"
     };
 
     const products = getCatalogProducts();
 
+    function getListingHeaderMeta() {
+      const catSlugForLookup = rawCatSlug.startsWith("mens-") && rawCatSlug !== "mens-accessories" ? rawCatSlug : effectiveCategory;
+      const catObj =
+        (catSlugForLookup ? getCategoryBySlug(catSlugForLookup) : null) ||
+        (state.priceRange === "under-199" && !effectiveCategory ? getCategoryBySlug("under-199") : null);
+
+      let titleText = "All Jewellery";
+      let subtitleText = "Anti-tarnish rings, necklaces, pendants, charms, earrings, bracelets, nose rings, waist chains & hampers";
+
+      if (query) {
+        titleText = `Search: "${query}"`;
+        subtitleText = "Matching jewellery and accessories from Eyeconic";
+      } else if (effectiveCategory && catObj) {
+        titleText = catObj.fullName || catObj.name;
+        if (state.audience === "men" && !rawCatSlug.startsWith("mens-")) titleText = `Men's ${titleText}`;
+        else if (state.audience === "women") titleText = `Women's ${titleText}`;
+        subtitleText = catObj.subtitle || "";
+      } else if (state.priceRange === "under-199" && !effectiveCategory) {
+        titleText = "Under ₹199";
+        if (state.audience === "men") titleText = "Men's Under ₹199";
+        else if (state.audience === "women") titleText = "Women's Under ₹199";
+        subtitleText = (catObj && catObj.subtitle) || "Everyday steals priced ₹199 & under";
+      } else if (state.audience === "men") {
+        titleText = (mensCollectionCategory && mensCollectionCategory.name) || "Men's Collection";
+        subtitleText = (mensCollectionCategory && mensCollectionCategory.subtitle) || "Includes Men & Unisex pieces";
+      } else if (state.audience === "women") {
+        titleText = (womensCollectionCategory && womensCollectionCategory.name) || "Women's Collection";
+        subtitleText = (womensCollectionCategory && womensCollectionCategory.subtitle) || "Includes Women & Unisex pieces";
+      } else if (state.audience === "unisex") {
+        titleText = "Unisex Collection";
+        subtitleText = "Versatile everyday pieces crafted for everyone";
+      }
+
+      const bannerImage =
+        (catObj && catObj.image) ||
+        (state.audience === "men" && mensCollectionCategory && mensCollectionCategory.image) ||
+        (state.audience === "women" && womensCollectionCategory && womensCollectionCategory.image) ||
+        (coreCategories[1] && coreCategories[1].image) ||
+        "/assets/eyeconic-logo.jpg";
+
+      return { titleText, subtitleText, bannerImage };
+    }
+
+    const initialMeta = getListingHeaderMeta();
+    document.title = `${initialMeta.titleText} | Eyeconic`;
+
+    if (effectiveCategory === "bestsellers") setActiveNav("bestsellers");
+    else if (CORE_CATEGORY_SLUGS.has(effectiveCategory)) setActiveNav(effectiveCategory);
+    else if (state.audience === "men") setActiveNav("men");
+    else if (state.audience === "women") setActiveNav("women");
+    else setActiveNav("");
+
+    let partialThemeMatchNote = "";
+
     function getFilteredProducts() {
+      partialThemeMatchNote = "";
       let list = products.slice();
 
       if (effectiveCategory === "bestsellers") {
         list = list.filter((p) => p.categories.includes("bestsellers") || BESTSELLERS_SLUGS.includes(p.slug));
-      } else if (effectiveCategory === "under-99") {
-        list = list.filter((p) => p.categories.includes("under-99") || p.price <= 99);
       } else if (effectiveCategory) {
         if (rawCatSlug === "mens-neck-pieces") {
           list = list.filter((p) => p.primaryCategory === "pendant" || p.primaryCategory === "necklace");
@@ -2447,14 +2646,6 @@
 
       if (state.audience !== "all") {
         list = list.filter((p) => matchesAudience(p, state.audience));
-      }
-
-      if (state.selectedThemes.length > 0) {
-        const lowerWanted = state.selectedThemes.map((t) => t.toLowerCase());
-        list = list.filter((p) => {
-          const pThemes = (p.themes || []).map((t) => t.toLowerCase());
-          return lowerWanted.some((wt) => pThemes.includes(wt));
-        });
       }
 
       if (query) {
@@ -2469,9 +2660,36 @@
 
       if (state.inStockOnly) list = list.filter((p) => p.inStock);
       if (state.newArrivalsOnly) list = list.filter((p) => p.isNew);
-      if (state.priceRange === "under-99") list = list.filter((p) => p.price <= 99);
-      else if (state.priceRange === "100-299") list = list.filter((p) => p.price >= 100 && p.price <= 299);
-      else if (state.priceRange === "300-plus") list = list.filter((p) => p.price >= 300);
+      if (state.priceRange === "under-199") list = list.filter((p) => p.price <= 199 || p.categories.includes("under-199"));
+      else if (state.priceRange === "200-399") list = list.filter((p) => p.price >= 200 && p.price <= 399);
+      else if (state.priceRange === "400-plus") list = list.filter((p) => p.price >= 400);
+
+      // Multi-theme intersection (AND) so adding themes narrows results cleanly, with closest-match fallback
+      const themeOverlapCount = new Map();
+      if (state.selectedThemes.length > 0) {
+        const lowerWanted = state.selectedThemes.map((t) => t.toLowerCase());
+        const exactList = list.filter((p) => {
+          const pThemes = (p.themes || []).map((t) => t.toLowerCase());
+          return lowerWanted.every((wt) => pThemes.includes(wt));
+        });
+        if (exactList.length > 0 || lowerWanted.length === 1) {
+          list = exactList;
+        } else {
+          const partialList = list.filter((p) => {
+            const pThemes = new Set((p.themes || []).map((t) => t.toLowerCase()));
+            let hits = 0;
+            lowerWanted.forEach((wt) => {
+              if (pThemes.has(wt)) hits += 1;
+            });
+            themeOverlapCount.set(p.slug, hits);
+            return hits > 0;
+          });
+          if (partialList.length > 0) {
+            partialThemeMatchNote = `Closest matches for ${state.selectedThemes.join(" + ")}`;
+          }
+          list = partialList;
+        }
+      }
 
       switch (state.sortBy) {
         case "oldest":
@@ -2490,7 +2708,9 @@
           list.sort((a, b) => b.name.localeCompare(a.name));
           break;
         default:
-          if (effectiveCategory === "bestsellers") {
+          if (partialThemeMatchNote) {
+            list.sort((a, b) => (themeOverlapCount.get(b.slug) || 0) - (themeOverlapCount.get(a.slug) || 0) || a.orderIndex - b.orderIndex);
+          } else if (effectiveCategory === "bestsellers") {
             list.sort((a, b) => {
               const ia = BESTSELLERS_SLUGS.indexOf(a.slug);
               const ib = BESTSELLERS_SLUGS.indexOf(b.slug);
@@ -2507,32 +2727,21 @@
       return list;
     }
 
-    const chipSource = [
-      { label: "All", href: "/products", active: !effectiveCategory && initialAudience === "all" && !query },
-      { label: "Best Selling", href: "/products?category=bestsellers", active: effectiveCategory === "bestsellers" && !query },
-      { label: "Under ₹99", href: "/products?category=under-99", active: effectiveCategory === "under-99" && !query },
-      ...coreCategories.map((c) => ({
-        label: c.name,
-        href: initialAudience !== "all" ? `/products?audience=${encodeURIComponent(initialAudience)}&category=${encodeURIComponent(c.slug)}` : `/products?category=${encodeURIComponent(c.slug)}`,
-        active: effectiveCategory === c.slug && !query
-      })),
-      { label: "Women's", href: "/products?audience=women", active: initialAudience === "women" && !effectiveCategory && !query },
-      { label: "Men's", href: "/products?audience=men", active: initialAudience === "men" && !effectiveCategory && !query }
-    ];
-
-    const quickFilterChips = chipSource
-      .map(
-        (chip) =>
-          `<a href="${chip.href}" data-link class="px-3.5 py-1.5 rounded-full text-xs font-ibm-plex-sans transition-all ${chip.active ? "bg-[#EEE2D4] text-[#32191D] font-semibold shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/35 hover:bg-[#EEE2D4]/20"}">${escapeHtml(chip.label)}</a>`
-      )
-      .join("");
-
-    const bannerImage =
-      (category && category.image) ||
-      (initialAudience === "men" && mensCollectionCategory && mensCollectionCategory.image) ||
-      (initialAudience === "women" && womensCollectionCategory && womensCollectionCategory.image) ||
-      (coreCategories[1] && coreCategories[1].image) ||
-      "/assets/eyeconic-logo.jpg";
+    function buildChipSource() {
+      return [
+        { key: "all", label: "All", href: "/products", active: !effectiveCategory && state.audience === "all" && state.priceRange === "all" && !query },
+        { key: "bestsellers", label: "Best Selling", href: "/products?category=bestsellers", active: effectiveCategory === "bestsellers" && !query },
+        { key: "under-199", label: "Under ₹199", href: "/products?category=under-199", active: state.priceRange === "under-199" && !effectiveCategory && !query },
+        ...coreCategories.map((c) => ({
+          key: c.slug,
+          label: c.name,
+          href: state.audience !== "all" ? `/products?audience=${encodeURIComponent(state.audience)}&category=${encodeURIComponent(c.slug)}` : `/products?category=${encodeURIComponent(c.slug)}`,
+          active: effectiveCategory === c.slug && !query
+        })),
+        { key: "aud-women", label: "Women's", href: "/products?audience=women", active: state.audience === "women" && !effectiveCategory && state.priceRange === "all" && !query },
+        { key: "aud-men", label: "Men's", href: "/products?audience=men", active: state.audience === "men" && !effectiveCategory && state.priceRange === "all" && !query }
+      ];
+    }
 
     const themePillsHtml = STORE_THEMES.map((theme) => {
       const active = state.selectedThemes.some((t) => t.toLowerCase() === theme.toLowerCase());
@@ -2544,14 +2753,12 @@
         <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
           <!-- Collection Banner -->
           <div class="relative rounded-2xl border border-[#B09D8F]/35 bg-gradient-to-r from-[#32191D] via-[#471D1F] to-[#471D1F] px-6 py-8 md:py-10 mb-8 md:mb-10 overflow-hidden shadow-[0_18px_45px_rgba(30,14,17,0.38)]">
-            <img src="${escapeHtml(bannerImage)}" alt="${escapeHtml(titleText)}" class="absolute right-0 top-0 h-full w-1/2 object-cover opacity-20 mix-blend-luminosity pointer-events-none">
+            <img id="listingHeroImg" src="${escapeHtml(initialMeta.bannerImage)}" alt="${escapeHtml(initialMeta.titleText)}" class="absolute right-0 top-0 h-full w-1/2 object-cover opacity-20 mix-blend-luminosity pointer-events-none">
             <div class="relative z-10 text-center max-w-3xl mx-auto">
               <span class="inline-block text-[10px] font-ibm-plex-sans uppercase tracking-[0.24em] text-[#D7C6B4] mb-2">Eyeconic Collection</span>
-              <h1 class="font-editorial italic font-semibold text-[34px] md:text-[46px] text-[#EEE2D4] tracking-[-0.01em] leading-tight">${escapeHtml(titleText)}</h1>
-              ${subtitleText ? `<p class="font-ibm-plex-sans text-[13.5px] md:text-[15px] text-[#D7C6B4]/90 mt-2">${escapeHtml(subtitleText)}</p>` : ""}
-              <div class="flex flex-wrap items-center justify-center gap-2 mt-5">
-                ${quickFilterChips}
-              </div>
+              <h1 id="listingHeroTitle" class="font-editorial italic font-semibold text-[34px] md:text-[46px] text-[#EEE2D4] tracking-[-0.01em] leading-tight">${escapeHtml(initialMeta.titleText)}</h1>
+              <p id="listingHeroSubtitle" class="font-ibm-plex-sans text-[13.5px] md:text-[15px] text-[#D7C6B4]/90 mt-2 ${initialMeta.subtitleText ? "" : "hidden"}">${escapeHtml(initialMeta.subtitleText)}</p>
+              <div id="listingQuickChips" class="flex flex-wrap items-center justify-center gap-2 mt-5"></div>
             </div>
           </div>
 
@@ -2607,11 +2814,11 @@
                   <h4 class="font-ibm-plex-sans font-semibold text-[13px] text-foreground mb-3">Availability</h4>
                   <div class="space-y-2.5 text-[13px] font-ibm-plex-sans text-foreground">
                     <label class="flex items-center gap-2.5 cursor-pointer select-none">
-                      <input type="checkbox" id="filterInStock" class="accent-primary">
+                      <input type="checkbox" id="filterInStock" ${state.inStockOnly ? "checked" : ""} class="accent-primary">
                       <span>In Stock</span>
                     </label>
                     <label class="flex items-center gap-2.5 cursor-pointer select-none">
-                      <input type="checkbox" id="filterNewArrivals" class="accent-primary">
+                      <input type="checkbox" id="filterNewArrivals" ${state.newArrivalsOnly ? "checked" : ""} class="accent-primary">
                       <span>New Arrivals</span>
                     </label>
                   </div>
@@ -2620,22 +2827,21 @@
                 <div>
                   <h4 class="font-ibm-plex-sans font-semibold text-[13px] text-foreground mb-3">Price Range</h4>
                   <div class="space-y-2 text-[13px] font-ibm-plex-sans text-foreground">
-                    <label class="flex items-center gap-2.5 cursor-pointer select-none">
-                      <input type="radio" name="filterPriceRange" value="all" checked class="accent-primary">
-                      <span>All Prices</span>
-                    </label>
-                    <label class="flex items-center gap-2.5 cursor-pointer select-none">
-                      <input type="radio" name="filterPriceRange" value="under-99" class="accent-primary">
-                      <span>Under ₹99</span>
-                    </label>
-                    <label class="flex items-center gap-2.5 cursor-pointer select-none">
-                      <input type="radio" name="filterPriceRange" value="100-299" class="accent-primary">
-                      <span>₹100 – ₹299</span>
-                    </label>
-                    <label class="flex items-center gap-2.5 cursor-pointer select-none">
-                      <input type="radio" name="filterPriceRange" value="300-plus" class="accent-primary">
-                      <span>₹300 &amp; Above</span>
-                    </label>
+                    ${[
+                      { value: "all", label: "All Prices" },
+                      { value: "under-199", label: "Under ₹199" },
+                      { value: "200-399", label: "₹200 – ₹399" },
+                      { value: "400-plus", label: "₹400 & Above" }
+                    ]
+                      .map(
+                        (opt) => `
+                          <label class="flex items-center gap-2.5 cursor-pointer select-none">
+                            <input type="radio" name="filterPriceRange" value="${opt.value}" ${state.priceRange === opt.value ? "checked" : ""} class="accent-primary">
+                            <span>${opt.label}</span>
+                          </label>
+                        `
+                      )
+                      .join("")}
                   </div>
                 </div>
               </div>
@@ -2647,12 +2853,12 @@
                 <p id="listingSummaryText" class="text-[13px] font-ibm-plex-sans text-[#D7C6B4]">Showing products</p>
                 <div class="relative">
                   <select id="sortSelect" data-sort-select class="appearance-none bg-[#EEE2D4] border border-[#B09D8F]/70 rounded-full px-4 py-2 pr-9 text-[13px] font-ibm-plex-sans font-medium text-[#32191D] focus:outline-none focus:border-primary cursor-pointer shadow-sm">
-                    <option value="newest">Newest First</option>
-                    <option value="oldest">Oldest First</option>
-                    <option value="price-asc">Price: Low to High</option>
-                    <option value="price-desc">Price: High to Low</option>
-                    <option value="name-asc">Name: A to Z</option>
-                    <option value="name-desc">Name: Z to A</option>
+                    <option value="newest" ${state.sortBy === "newest" ? "selected" : ""}>Newest First</option>
+                    <option value="oldest" ${state.sortBy === "oldest" ? "selected" : ""}>Oldest First</option>
+                    <option value="price-asc" ${state.sortBy === "price-asc" ? "selected" : ""}>Price: Low to High</option>
+                    <option value="price-desc" ${state.sortBy === "price-desc" ? "selected" : ""}>Price: High to Low</option>
+                    <option value="name-asc" ${state.sortBy === "name-asc" ? "selected" : ""}>Name: A to Z</option>
+                    <option value="name-desc" ${state.sortBy === "name-desc" ? "selected" : ""}>Name: Z to A</option>
                   </select>
                   <i class="fas fa-chevron-down absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-subtle pointer-events-none"></i>
                 </div>
@@ -2686,7 +2892,61 @@
       });
     }
 
-    function updateGrid() {
+    function syncListingChromeAndUrl(pushUrl = true) {
+      const meta = getListingHeaderMeta();
+      document.title = `${meta.titleText} | Eyeconic`;
+      const heroTitleEl = document.getElementById("listingHeroTitle");
+      const heroSubEl = document.getElementById("listingHeroSubtitle");
+      const heroImgEl = document.getElementById("listingHeroImg");
+      const chipsHost = document.getElementById("listingQuickChips");
+
+      if (heroTitleEl) heroTitleEl.textContent = meta.titleText;
+      if (heroSubEl) {
+        heroSubEl.textContent = meta.subtitleText;
+        heroSubEl.classList.toggle("hidden", !meta.subtitleText);
+      }
+      if (heroImgEl) {
+        heroImgEl.src = meta.bannerImage;
+        heroImgEl.alt = meta.titleText;
+      }
+      if (chipsHost) {
+        chipsHost.innerHTML = buildChipSource()
+          .map(
+            (chip) =>
+              `<a href="${chip.href}" data-link class="px-3.5 py-1.5 rounded-full text-xs font-ibm-plex-sans transition-all ${chip.active ? "bg-[#EEE2D4] text-[#32191D] font-semibold shadow-sm" : "bg-[#EEE2D4]/10 text-[#D7C6B4] border border-[#B09D8F]/35 hover:bg-[#EEE2D4]/20"}">${escapeHtml(chip.label)}</a>`
+          )
+          .join("");
+      }
+
+      if (effectiveCategory === "bestsellers") setActiveNav("bestsellers");
+      else if (CORE_CATEGORY_SLUGS.has(effectiveCategory)) setActiveNav(effectiveCategory);
+      else if (state.audience === "men") setActiveNav("men");
+      else if (state.audience === "women") setActiveNav("women");
+      else setActiveNav("");
+
+      if (pushUrl && window.history && typeof window.history.replaceState === "function") {
+        const nextParams = new URLSearchParams();
+        if (effectiveCategory) nextParams.set("category", effectiveCategory);
+        else if (state.priceRange === "under-199" && rawCatSlug === "under-199") nextParams.set("category", "under-199");
+        if (state.audience !== "all") nextParams.set("audience", state.audience);
+        if (state.selectedThemes.length > 0) nextParams.set("theme", state.selectedThemes.join(","));
+        if (state.priceRange !== "all" && !(state.priceRange === "under-199" && nextParams.get("category") === "under-199")) {
+          nextParams.set("price", state.priceRange);
+        }
+        if (state.inStockOnly) nextParams.set("instock", "1");
+        if (state.newArrivalsOnly) nextParams.set("new", "1");
+        if (state.sortBy !== "newest") nextParams.set("sort", state.sortBy);
+        if (query) nextParams.set("q", query);
+        const qs = nextParams.toString();
+        const nextUrl = qs ? `/products?${qs}` : "/products";
+        if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+          window.history.replaceState({}, "", nextUrl);
+        }
+      }
+    }
+
+    function updateGrid(syncUrl = true) {
+      syncListingChromeAndUrl(syncUrl);
       const list = getFilteredProducts();
       if (list.length === 0) {
         gridEl.className = "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 lg:gap-6";
@@ -2701,6 +2961,7 @@
       const labelParts = [`Showing ${list.length} product${list.length === 1 ? "" : "s"}`];
       if (state.audience !== "all") labelParts.push(`Audience: ${getAudienceLabel(state.audience)}`);
       if (state.selectedThemes.length > 0) labelParts.push(`Themes: ${state.selectedThemes.join(", ")}`);
+      if (partialThemeMatchNote) labelParts.push(partialThemeMatchNote);
       summaryEl.textContent = labelParts.join(" · ");
       if (mobileCountEl) mobileCountEl.textContent = `${list.length} items`;
     }
@@ -2708,7 +2969,7 @@
     document.querySelectorAll('input[name="filterAudience"]').forEach((radio) => {
       radio.addEventListener("change", (e) => {
         state.audience = e.target.value;
-        updateGrid();
+        updateGrid(true);
       });
     });
 
@@ -2719,35 +2980,40 @@
         if (idx >= 0) state.selectedThemes.splice(idx, 1);
         else state.selectedThemes.push(theme);
         updateThemeButtonsUi();
-        updateGrid();
+        updateGrid(true);
       });
     });
 
     document.getElementById("filterInStock").addEventListener("change", (e) => {
       state.inStockOnly = e.target.checked;
-      updateGrid();
+      updateGrid(true);
     });
     document.getElementById("filterNewArrivals").addEventListener("change", (e) => {
       state.newArrivalsOnly = e.target.checked;
-      updateGrid();
+      updateGrid(true);
     });
     document.querySelectorAll('input[name="filterPriceRange"]').forEach((radio) => {
       radio.addEventListener("change", (e) => {
         state.priceRange = e.target.value;
-        updateGrid();
+        updateGrid(true);
       });
     });
     document.getElementById("sortSelect").addEventListener("change", (e) => {
       state.sortBy = e.target.value;
-      updateGrid();
+      updateGrid(true);
     });
 
     function clearAll() {
+      if (effectiveCategory || query) {
+        navigateTo("/products");
+        return;
+      }
       state.audience = "all";
       state.selectedThemes = [];
       state.inStockOnly = false;
       state.newArrivalsOnly = false;
       state.priceRange = "all";
+      state.sortBy = "newest";
       const allAud = document.querySelector('input[name="filterAudience"][value="all"]');
       if (allAud) allAud.checked = true;
       updateThemeButtonsUi();
@@ -2755,7 +3021,9 @@
       document.getElementById("filterNewArrivals").checked = false;
       const allPriceRadio = document.querySelector('input[name="filterPriceRange"][value="all"]');
       if (allPriceRadio) allPriceRadio.checked = true;
-      updateGrid();
+      const sortEl = document.getElementById("sortSelect");
+      if (sortEl) sortEl.value = "newest";
+      updateGrid(true);
     }
 
     document.getElementById("clearFiltersBtn").addEventListener("click", clearAll);
@@ -2764,7 +3032,7 @@
       filterSidebar.classList.toggle("hidden");
     });
 
-    updateGrid();
+    updateGrid(false);
   }
 
   // --- Product Detail View ---
@@ -2791,7 +3059,8 @@
     }
 
     const hasDiscount = product.originalPrice && product.originalPrice > product.price;
-    const recommendedEntries = getRecommendedProducts(product, 4);
+    const { similar: similarEntries, crossSell: crossSellEntries } = getPdpRecommendationShelves(product);
+    const fallbackRecs = similarEntries.length === 0 && crossSellEntries.length === 0 ? getRecommendedProducts(product, 4) : [];
 
     let selectedQty = 1;
     const maxQty = Math.max(1, product.stock || 1);
@@ -2977,23 +3246,59 @@
             </div>
           </div>
 
-          <!-- Theme-Matched & Audience-Gated Recommendations -->
-          ${recommendedEntries.length > 0 ? `
+          <!-- Dual PDP Recommendation Shelves (100-pt Jaccard & Synergy Model) -->
+          ${similarEntries.length > 0 ? `
+            <div class="mt-16 pt-12 border-t border-[#D7C6B4]/20">
+              <div class="flex flex-wrap items-end justify-between gap-3 mb-8">
+                <div>
+                  <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#D7C6B4]">Matched To This Piece</span>
+                  <h2 class="font-urbanist font-medium text-2xl md:text-3xl text-[#EEE2D4]">Similar Styles</h2>
+                </div>
+                ${product.themes && product.themes.length > 0 ? `<span class="text-xs font-ibm-plex-sans text-[#D7C6B4]/85">${escapeHtml(getCoreCategoryName(product.primaryCategory))} · ${escapeHtml(product.themes.slice(0, 3).join(" · "))}</span>` : ""}
+              </div>
+              <div class="grid grid-cols-2 md:grid-cols-4 gap-4 lg:gap-6">
+                ${similarEntries
+                  .map((entry) => {
+                    const sub = entry.matchedThemes.length > 0 ? entry.matchedThemes.slice(0, 2).join(" · ") : getCoreCategoryName(entry.product.primaryCategory);
+                    return renderProductCard(entry.product, sub);
+                  })
+                  .join("")}
+              </div>
+            </div>
+          ` : ""}
+
+          ${crossSellEntries.length > 0 ? `
+            <div class="mt-12 pt-10 border-t border-[#D7C6B4]/20">
+              <div class="flex flex-wrap items-end justify-between gap-3 mb-8">
+                <div>
+                  <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#D7C6B4]">Styled For You</span>
+                  <h2 class="font-urbanist font-medium text-2xl md:text-3xl text-[#EEE2D4]">Complete the Look</h2>
+                </div>
+                <span class="text-xs font-ibm-plex-sans text-[#D7C6B4]/85">Complementary pieces curated for layering &amp; gifting</span>
+              </div>
+              <div class="grid grid-cols-2 md:grid-cols-4 gap-4 lg:gap-6">
+                ${crossSellEntries
+                  .map((entry) => {
+                    const sub = entry.matchedThemes.length > 0
+                      ? `${getCoreCategoryName(entry.product.primaryCategory)} · ${entry.matchedThemes[0]}`
+                      : getCoreCategoryName(entry.product.primaryCategory);
+                    return renderProductCard(entry.product, sub);
+                  })
+                  .join("")}
+              </div>
+            </div>
+          ` : ""}
+
+          ${fallbackRecs.length > 0 ? `
             <div class="mt-16 pt-12 border-t border-[#D7C6B4]/20">
               <div class="flex flex-wrap items-end justify-between gap-3 mb-8">
                 <div>
                   <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#D7C6B4]">Styled For You</span>
                   <h2 class="font-urbanist font-medium text-2xl md:text-3xl text-[#EEE2D4]">You May Also Like</h2>
                 </div>
-                ${product.themes && product.themes.length > 0 ? `<span class="text-xs font-ibm-plex-sans text-[#D7C6B4]/85">Matched on ${escapeHtml(product.themes.slice(0, 3).join(" · "))}</span>` : ""}
               </div>
               <div class="grid grid-cols-2 md:grid-cols-4 gap-4 lg:gap-6">
-                ${recommendedEntries
-                  .map((entry) => {
-                    const sub = entry.matchedThemes.length > 0 ? `Matches: ${entry.matchedThemes.slice(0, 2).join(", ")}` : getCoreCategoryName(entry.product.primaryCategory);
-                    return renderProductCard(entry.product, sub);
-                  })
-                  .join("")}
+                ${fallbackRecs.map((entry) => renderProductCard(entry.product, getCoreCategoryName(entry.product.primaryCategory))).join("")}
               </div>
             </div>
           ` : ""}
@@ -3927,79 +4232,35 @@
   }
 
   // --- Dual-Tab Login + Raise Query Ticket + 4-Tab Owner Admin Console (/admin) ---
-  function renderAdminUnauthenticated(initialTab = "login") {
-    let activePortalTab = initialTab === "ticket" ? "ticket" : "login";
-
+  function renderAdminUnauthenticated() {
     appMain.innerHTML = `
       <section class="bg-background py-10 md:py-16">
-        <div class="max-w-lg mx-auto px-4">
+        <div class="max-w-md mx-auto px-4">
           <div class="bg-[#EEE2D4] border border-border rounded-2xl p-6 sm:p-8 shadow-xl space-y-5">
-            <div class="text-center">
-              <span class="inline-block text-[10px] font-ibm-plex-sans uppercase tracking-[0.22em] text-[#471D1F] mb-1">Eyeconic Portal</span>
-              <h1 class="font-urbanist font-semibold text-2xl text-[#32191D]">Store Access &amp; Customer Support</h1>
+            <div class="text-center space-y-1">
+              <span class="inline-block text-[10px] font-ibm-plex-sans uppercase tracking-[0.22em] text-[#471D1F]">Store Owner Access</span>
+              <h1 class="font-urbanist font-semibold text-2xl text-[#32191D]">Admin Console Sign In</h1>
+              <p class="text-xs font-ibm-plex-sans text-[#6E534F]">Sign in with your Supabase Admin email &amp; password to manage products, orders, and support tickets.</p>
             </div>
 
-            <div class="grid grid-cols-2 bg-[#D7C6B4] p-1 rounded-xl border border-border">
-              <button type="button" id="portalTabLogin" class="py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-semibold transition-all cursor-pointer">
-                <i class="fas fa-lock mr-1.5"></i> Admin Sign In
+            <form id="adminLoginForm" class="space-y-3.5">
+              <div>
+                <label for="adminEmail" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Admin Email</label>
+                <input type="email" id="adminEmail" required placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              </div>
+              <div>
+                <label for="adminPassword" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Password</label>
+                <input type="password" id="adminPassword" required placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              </div>
+              <p id="adminLoginError" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
+              <button type="submit" id="adminLoginBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+                Sign In to Admin Console
               </button>
-              <button type="button" id="portalTabTicket" class="py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-semibold transition-all cursor-pointer">
-                <i class="fas fa-ticket-alt mr-1.5"></i> Raise a Query Ticket
-              </button>
-            </div>
-
-            <div id="portalLoginPanel" class="space-y-4">
-              <p class="text-xs font-ibm-plex-sans text-[#6E534F] text-center">Sign in with your Supabase Admin email &amp; password to manage products, orders, and support tickets.</p>
-              <form id="adminLoginForm" class="space-y-3.5">
-                <div>
-                  <label for="adminEmail" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Admin Email</label>
-                  <input type="email" id="adminEmail" required placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
-                </div>
-                <div>
-                  <label for="adminPassword" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Password</label>
-                  <input type="password" id="adminPassword" required placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
-                </div>
-                <p id="adminLoginError" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
-                <button type="submit" id="adminLoginBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
-                  Sign In to Admin Console
-                </button>
-              </form>
-            </div>
-
-            <div id="portalTicketPanel" class="hidden space-y-4">
-              <p class="text-xs font-ibm-plex-sans text-[#6E534F] text-center">Have a question about an order, delivery, sizing, or payment? Raise a ticket without signing in.</p>
-              ${renderTicketFormHtml("portal")}
-            </div>
+            </form>
           </div>
         </div>
       </section>
     `;
-
-    const tabLoginBtn = document.getElementById("portalTabLogin");
-    const tabTicketBtn = document.getElementById("portalTabTicket");
-    const loginPanel = document.getElementById("portalLoginPanel");
-    const ticketPanel = document.getElementById("portalTicketPanel");
-
-    function setPortalTab(nextTab) {
-      activePortalTab = nextTab;
-      if (activePortalTab === "ticket") {
-        tabTicketBtn.className = "py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-semibold bg-primary text-primary-foreground shadow-sm transition-all cursor-pointer";
-        tabLoginBtn.className = "py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-medium text-[#471D1F] hover:text-[#32191D] transition-all cursor-pointer";
-        loginPanel.classList.add("hidden");
-        ticketPanel.classList.remove("hidden");
-      } else {
-        tabLoginBtn.className = "py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-semibold bg-primary text-primary-foreground shadow-sm transition-all cursor-pointer";
-        tabTicketBtn.className = "py-2.5 px-3 rounded-lg text-xs font-ibm-plex-sans font-medium text-[#471D1F] hover:text-[#32191D] transition-all cursor-pointer";
-        ticketPanel.classList.add("hidden");
-        loginPanel.classList.remove("hidden");
-      }
-    }
-
-    tabLoginBtn.addEventListener("click", () => setPortalTab("login"));
-    tabTicketBtn.addEventListener("click", () => setPortalTab("ticket"));
-    setPortalTab(activePortalTab);
-
-    bindTicketForm("portal");
 
     document.getElementById("adminLoginForm").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -4024,6 +4285,14 @@
   }
 
   async function renderAdmin(searchParams = new URLSearchParams(window.location.search)) {
+    if (searchParams.get("tab") === "ticket") {
+      if (window.history && typeof window.history.replaceState === "function") {
+        window.history.replaceState({}, "", "/contact");
+      }
+      renderContact();
+      return;
+    }
+
     document.title = "Admin Console | Eyeconic";
     setActiveNav("");
 
@@ -4032,8 +4301,7 @@
       session = await refreshAdminSession();
     }
     if (!session) {
-      const requestedTab = searchParams.get("tab") === "ticket" ? "ticket" : "login";
-      renderAdminUnauthenticated(requestedTab);
+      renderAdminUnauthenticated();
       return;
     }
 
@@ -5447,7 +5715,7 @@
             <div class="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h2 class="font-urbanist font-semibold text-lg text-[#32191D]">Recommendation Preview Lab</h2>
-                <p class="text-xs text-[#6E534F]">Inspect live scoring weights (+30/theme, +25/+20 audience gate, +15 same / +12 synergy pair, +10 price &plusmn;40%, in-stock only).</p>
+                <p class="text-xs text-[#6E534F]">Inspect 100-pt scoring (Jaccard themes max 35, synergy/category max 25, audience gate max 15, price fit ±60% max 15, finish/stock max 10).</p>
               </div>
               <div class="min-w-[260px] flex-1 max-w-md">
                 <label class="block text-[10px] uppercase tracking-wider text-[#6E534F] mb-1">Select Source Product</label>
@@ -5591,9 +5859,78 @@
     }
   }
 
+  function renderResetPassword(accessToken) {
+    document.title = "Reset Password | Eyeconic";
+    setActiveNav("");
+    appMain.innerHTML = `
+      <section class="bg-background py-12 md:py-16">
+        <div class="max-w-md mx-auto px-4">
+          <div class="bg-[#D7C6B4] border border-border rounded-xl p-6 sm:p-8 shadow-sm space-y-5">
+            <div class="text-center space-y-1">
+              <h1 class="font-urbanist font-semibold text-2xl text-[#32191D]">Set New Password</h1>
+              <p class="text-xs font-ibm-plex-sans text-[#6E534F]">Enter your new password (at least 8 characters).</p>
+            </div>
+            <form id="customerResetPassForm" class="space-y-3.5">
+              <div>
+                <label for="resetNewPass" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">New Password</label>
+                <input type="password" id="resetNewPass" required minlength="8" maxlength="128" autocomplete="new-password" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              </div>
+              <p id="resetPassError" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
+              <button type="submit" id="resetPassSubmitBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer">
+                Update Password
+              </button>
+            </form>
+          </div>
+        </div>
+      </section>
+    `;
+    document.getElementById("customerResetPassForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById("resetPassError");
+      const btn = document.getElementById("resetPassSubmitBtn");
+      const nextPass = document.getElementById("resetNewPass").value;
+      errBox.classList.add("hidden");
+      if (nextPass.length < 8) {
+        errBox.textContent = "Password must be at least 8 characters long.";
+        errBox.classList.remove("hidden");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Updating...";
+      try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${accessToken}`
+          },
+          body: JSON.stringify({ password: nextPass })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.msg || data.message || "Could not update password");
+        }
+        showToast("Password updated! Please sign in.");
+        navigateTo("/login");
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Update Password";
+      }
+    });
+  }
+
   // --- Router ---
   async function renderRoute() {
     const url = new URL(window.location.href);
+    const hashParams = new URLSearchParams(String(url.hash || "").replace(/^#/, ""));
+    if (hashParams.get("type") === "recovery" && hashParams.get("access_token")) {
+      renderResetPassword(hashParams.get("access_token"));
+      return;
+    }
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const currentQuery = path === "/products" ? url.searchParams.get("q") || "" : "";
     const desktopInput = document.getElementById("searchInput");

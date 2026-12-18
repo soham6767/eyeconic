@@ -85,7 +85,11 @@ exports.handler = async (event) => {
     return jsonResponse(orderCalc.statusCode || 400, { error: orderCalc.error }, requestOrigin);
   }
 
-  const { customer } = customerResult;
+  const rawCustomer = customerResult.customer;
+  const boundEmail = (userCheck.user && userCheck.user.email)
+    ? String(userCheck.user.email).trim().toLowerCase().slice(0, 150)
+    : rawCustomer.email;
+  const customer = { ...rawCustomer, email: boundEmail };
   const { items, pricing } = orderCalc;
   if (!Number.isFinite(pricing.amountPaise) || pricing.amountPaise < 100) {
     return jsonResponse(400, { error: "Minimum order amount is Rs.1 (100 paise)." }, requestOrigin);

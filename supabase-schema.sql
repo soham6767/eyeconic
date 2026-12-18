@@ -138,7 +138,7 @@ create table if not exists public.products (
   original_price numeric(10,2),
   stock integer not null default 0 check (stock >= 0),
   primary_category text not null check (
-    primary_category in ('rings','necklace','pendant','charms','ear-rings','bracelets')
+    primary_category in ('rings','necklace','pendant','charms','ear-rings','bracelets','nose-ring','waist-chain','hamper')
   ),
   extra_categories text[] not null default '{}',
   audience text not null check (audience in ('men','women','unisex')),
@@ -157,6 +157,23 @@ alter table public.products add column if not exists material text default '';
 alter table public.products add column if not exists sizing text default '';
 alter table public.products add column if not exists care_note text default '';
 alter table public.products add column if not exists is_new boolean not null default false;
+
+do $$
+begin
+  alter table public.products drop constraint if exists products_primary_category_check;
+  alter table public.products add constraint products_primary_category_check check (
+    primary_category in ('rings','necklace','pendant','charms','ear-rings','bracelets','nose-ring','waist-chain','hamper')
+  );
+
+  update public.products set primary_category = 'nose-ring'
+  where primary_category = 'ear-rings' and 'nose-ring' = any(extra_categories);
+
+  update public.products set primary_category = 'waist-chain'
+  where primary_category = 'bracelets' and 'waist-chain' = any(extra_categories);
+
+  update public.products set primary_category = 'hamper'
+  where primary_category = 'charms' and ('hamper' = any(extra_categories) or 'customised-hampers' = any(extra_categories));
+end $$;
 
 create index if not exists products_active_cat_aud_idx
   on public.products (is_active, primary_category, audience);
@@ -292,6 +309,12 @@ begin
     return false;
   end if;
 
+  delete from public.rate_limits
+  where window_start < (v_now - interval '1 hour');
+
+  delete from public.pending_orders
+  where created_at < (v_now - interval '24 hours');
+
   insert into public.rate_limits (key, hits, window_start)
   values (p_key, 1, v_now)
   on conflict (key) do update
@@ -418,6 +441,9 @@ create table if not exists public.customer_profiles (
 
 alter table public.customer_profiles enable row level security;
 
+create unique index if not exists idx_customer_profiles_username_lower
+  on public.customer_profiles (lower(username));
+
 drop policy if exists "Customers view own profile" on public.customer_profiles;
 create policy "Customers view own profile"
   on public.customer_profiles
@@ -446,20 +472,53 @@ language plpgsql
 security definer
 set search_path = public
 as $$
+declare
+  base_name text;
+  candidate text;
 begin
-  insert into public.customer_profiles (id, username, email)
-  values (
-    new.id,
-    coalesce(
-      nullif(trim(new.raw_user_meta_data ->> 'username'), ''),
-      split_part(new.email, '@', 1) || '_' || left(new.id::text, 4)
-    ),
-    lower(new.email)
-  )
-  on conflict (id) do nothing;
+  base_name := regexp_replace(
+    coalesce(nullif(trim(new.raw_user_meta_data ->> 'username'), ''), split_part(coalesce(new.email, 'member'), '@', 1)),
+    '[^a-zA-Z0-9_.-]+', '', 'g'
+  );
+  if length(base_name) < 2 then
+    base_name := 'member';
+  end if;
+  candidate := left(base_name, 32);
+
+  if exists (select 1 from public.customer_profiles where lower(username) = lower(candidate)) then
+    candidate := left(base_name, 25) || '_' || substr(replace(new.id::text, '-', ''), 1, 6);
+  end if;
+
+  begin
+    insert into public.customer_profiles (id, username, email)
+    values (new.id, candidate, lower(coalesce(new.email, '')))
+    on conflict (id) do nothing;
+  exception when unique_violation then
+    candidate := left(base_name, 22) || '_' || substr(replace(new.id::text, '-', ''), 1, 8);
+    insert into public.customer_profiles (id, username, email)
+    values (new.id, candidate, lower(coalesce(new.email, '')))
+    on conflict (id) do nothing;
+  end;
   return new;
 end;
 $$;
+
+create or replace function public.guard_customer_profile_email()
+returns trigger
+language plpgsql
+as $$
+begin
+  if auth.role() = 'authenticated' and new.email is distinct from old.email then
+    raise exception 'Email can only be changed through account verification';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_guard_customer_profile_email on public.customer_profiles;
+create trigger trg_guard_customer_profile_email
+  before update on public.customer_profiles
+  for each row execute function public.guard_customer_profile_email();
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created

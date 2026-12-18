@@ -1,6 +1,7 @@
 // Netlify Function: Server-side customer support / query ticket handler (persists to Supabase + alerts owner)
 const crypto = require("crypto");
 const {
+  isDevMode,
   jsonResponse,
   resolveRequestOrigin,
   verifyRequestOrigin,
@@ -55,8 +56,11 @@ exports.handler = async (event) => {
     return jsonResponse(400, { error: "Unable to process support request." }, requestOrigin);
   }
 
-  // Verify Cloudflare Turnstile challenge whenever TURNSTILE_SECRET_KEY is configured
+  // Verify Cloudflare Turnstile challenge (fail-closed in production when secret is unconfigured)
   const turnstileSecret = (process.env.TURNSTILE_SECRET_KEY || "").trim();
+  if (!isDevMode() && !turnstileSecret) {
+    return jsonResponse(503, { error: "Human verification is not configured on this server." }, requestOrigin);
+  }
   if (turnstileSecret) {
     const turnstileToken = stripControlChars(body.turnstileToken || "").slice(0, 2048);
     if (!turnstileToken) {
