@@ -5,12 +5,15 @@ const {
   resolveRequestOrigin,
   verifyRequestOrigin,
   getClientIp,
-  checkRateLimit,
+  checkRateLimitDistributed,
   safeJsonParse,
   getOrderTokenSecret,
   verifyOrderToken,
   getSupabaseServerConfig,
   decrementOrderStock,
+  flagOrderOversellReview,
+  getPendingOrderByRazorpayId,
+  deletePendingOrder,
   saveOrderIdempotently,
   sendServerOrderEmail
 } = require("./_security");
@@ -88,7 +91,7 @@ exports.handler = async (event) => {
   }
 
   const clientIp = getClientIp(event);
-  if (!checkRateLimit(clientIp, "verify-payment", 30, 60 * 1000)) {
+  if (!(await checkRateLimitDistributed(clientIp, "verify-payment", 30, 60 * 1000))) {
     return jsonResponse(429, { error: "Too many verification requests. Please wait a moment." }, requestOrigin);
   }
 
@@ -155,13 +158,18 @@ exports.handler = async (event) => {
       return jsonResponse(400, { verified: false, error: apiCheck.error }, requestOrigin);
     }
 
+    const pendingOrder = await getPendingOrderByRazorpayId(razorpayOrderId);
+
     const orderPayload = {
-      order_id: tokenData.orderId,
-      customer_name: tokenData.customer.name,
-      email: tokenData.customer.email,
-      phone: tokenData.customer.phone,
-      shipping_address: tokenData.customer.address,
-      items: tokenData.items,
+      order_id: (pendingOrder && pendingOrder.order_id) || tokenData.orderId,
+      user_id: tokenData.userId || (pendingOrder && pendingOrder.user_id) || null,
+      customer_name: (pendingOrder && pendingOrder.customer_name) || tokenData.customer.name,
+      email: (pendingOrder && pendingOrder.email) || tokenData.customer.email,
+      phone: (pendingOrder && pendingOrder.phone) || tokenData.customer.phone,
+      shipping_address: (pendingOrder && pendingOrder.shipping_address) || tokenData.customer.address,
+      items: (pendingOrder && Array.isArray(pendingOrder.items) && pendingOrder.items.length > 0)
+        ? pendingOrder.items
+        : tokenData.items,
       subtotal: tokenData.pricing.subtotal,
       discount_percent: tokenData.pricing.discountPercent,
       discount_amount: tokenData.pricing.discountAmount,
@@ -172,12 +180,19 @@ exports.handler = async (event) => {
     };
 
     const dbSave = await saveOrderIdempotently(orderPayload, razorpayPaymentId);
+    let oversellNote = null;
     if (!dbSave.deduplicated) {
-      await decrementOrderStock(orderPayload.items);
+      const stockResult = await decrementOrderStock(orderPayload.items);
+      oversellNote = await flagOrderOversellReview(orderPayload.order_id, stockResult);
+      if (oversellNote) {
+        orderPayload.tracking_note = oversellNote;
+      }
     }
     const emailResult = !dbSave.deduplicated
       ? await sendServerOrderEmail(orderPayload)
       : { sent: true };
+
+    await deletePendingOrder(razorpayOrderId);
 
     return jsonResponse(
       200,
@@ -185,6 +200,7 @@ exports.handler = async (event) => {
         verified: true,
         orderSavedInDb: true,
         emailSent: Boolean(emailResult.sent),
+        oversellReview: Boolean(oversellNote),
         razorpayOrderId,
         paymentId: razorpayPaymentId,
         order: orderPayload

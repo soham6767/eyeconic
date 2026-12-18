@@ -85,8 +85,17 @@
             </div>
           </div>
 
-          <!-- Wishlist & Cart Icons -->
+          <!-- Account, Wishlist & Cart Icons -->
           <div class="flex items-center space-x-2.5">
+            <div class="flex items-center gap-1.5">
+              <a id="headerAccountLink" href="/login" data-link class="inline-flex h-10 items-center gap-2 px-3.5 rounded-full border border-[#B09D8F]/45 bg-[#EEE2D4]/10 text-[#EEE2D4] hover:bg-[#EEE2D4]/20 text-xs font-ibm-plex-sans font-medium cursor-pointer transition-colors whitespace-nowrap" aria-label="Customer Account">
+                <i class="far fa-user text-[14px]"></i>
+                <span data-account-label>Sign In</span>
+              </a>
+              <button type="button" data-customer-logout class="hidden p-2.5 rounded-full border border-[#B09D8F]/45 bg-[#EEE2D4]/10 text-[#EEE2D4] hover:bg-[#EEE2D4]/20 cursor-pointer transition-colors" aria-label="Sign out" title="Sign Out">
+                <i class="fas fa-sign-out-alt text-[13px]"></i>
+              </button>
+            </div>
             <a href="/wishlist" data-link class="relative p-2.5 rounded-full border border-[#B09D8F]/45 bg-[#EEE2D4]/10 text-[#EEE2D4] hover:bg-[#EEE2D4]/20 cursor-pointer transition-colors" aria-label="Wishlist">
               <i class="far fa-heart text-[17px] leading-none flex items-center justify-center w-5 h-5"></i>
               <span data-wishlist-badge class="hidden absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#D7C6B4] text-[#32191D] text-[10px] font-ibm-plex-sans font-bold flex items-center justify-center shadow">0</span>
@@ -128,6 +137,10 @@
                 <path d="m20 20-3.5-3.5"></path>
               </svg>
             </button>
+            <a id="mobileHeaderAccountLink" href="/login" data-link class="relative p-2 rounded-full text-[#EEE2D4] hover:bg-white/10 cursor-pointer" aria-label="Account">
+              <i class="far fa-user text-[17px]"></i>
+              <span data-account-dot class="hidden absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-green-400 ring-1 ring-[#32191D]"></span>
+            </a>
             <a href="/wishlist" data-link class="relative p-2 rounded-full text-[#EEE2D4] hover:bg-white/10 cursor-pointer" aria-label="Wishlist">
               <i class="far fa-heart text-[17px]"></i>
               <span data-wishlist-badge class="hidden absolute top-0 right-0 min-w-[16px] h-[16px] px-1 rounded-full bg-[#D7C6B4] text-[#32191D] text-[9px] font-ibm-plex-sans font-bold flex items-center justify-center">0</span>
@@ -282,6 +295,15 @@
     <nav id="mobileDrawerNav" class="flex-1 overflow-y-auto px-6 py-6 flex flex-col gap-5 font-ibm-plex-sans text-[15px]"></nav>
 
     <div class="p-6 border-t border-border space-y-2.5">
+      <div class="flex items-center gap-2">
+        <a id="drawerAccountLink" href="/login" data-link class="flex-1 h-[42px] inline-flex items-center justify-center gap-2 rounded-[7px] border border-border bg-[#D7C6B4]/60 text-[13px] font-ibm-plex-sans font-medium text-foreground hover:bg-surface-hover">
+          <i class="far fa-user text-xs"></i>
+          <span data-account-label>Sign In</span>
+        </a>
+        <button type="button" data-customer-logout class="hidden h-[42px] px-3 inline-flex items-center justify-center rounded-[7px] border border-border bg-white text-[12px] font-ibm-plex-sans text-red-700 hover:bg-red-50 cursor-pointer">
+          Sign Out
+        </button>
+      </div>
       <button data-track-order-open class="w-full h-[44px] inline-flex items-center justify-center gap-2 rounded-[7px] border border-border bg-btn-bg text-[13px] font-ibm-plex-sans text-foreground hover:bg-surface-hover cursor-pointer">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 15 18" class="w-4 h-4" fill="currentColor">
           <path d="M12.285,18.993c-.128.094-.247.179-.357.256-.116-.077-.245-.166-.385-.266a18.008,18.008,0,0,1-2.359-2.03C7.454,15.179,6,12.915,6,10.5a6,6,0,0,1,12,0c0,2.389-1.518,4.647-3.311,6.439A21.041,21.041,0,0,1,12.285,18.993ZM19.5,10.5C19.5,16.5,12,21,12,21c-.375,0-7.5-4.5-7.5-10.5a7.5,7.5,0,0,1,15,0Zm-6,0A1.5,1.5,0,1,1,12,9,1.5,1.5,0,0,1,13.5,10.5Zm1.5,0a3,3,0,1,1-3-3A3,3,0,0,1,15,10.5Z" transform="translate(-4.5 -3)" fill-rule="evenodd"></path>

@@ -30,6 +30,7 @@
   const ORDERS_STORAGE_KEY = "eyeconic_orders_v1";
   const COUPON_STORAGE_KEY = "eyeconic_coupon_v1";
   const ADMIN_SESSION_STORAGE_KEY = "eyeconic_admin_session_v1";
+  const CUSTOMER_SESSION_STORAGE_KEY = "eyeconic_customer_session_v1";
 
   const SUPABASE_URL = "https://inolzqwmaewoqmocyynt.supabase.co";
   const SUPABASE_KEY = "sb_publishable_J5416kZxGoNm542sBRSBzw_u9yHXa7f";
@@ -109,6 +110,15 @@
 
   const appMain = document.getElementById("app-main");
   let categoriesSwiper = null;
+  let pdpGallerySwiper = null;
+
+  function sanitizeNextRedirect(rawNext, fallback = "/") {
+    const val = String(rawNext || "").trim();
+    if (!val.startsWith("/") || val.startsWith("//") || val.includes("\\")) {
+      return fallback;
+    }
+    return val;
+  }
 
   let catalogProducts = [];
   let catalogLoaded = false;
@@ -161,6 +171,43 @@
     return String(phone || "").replace(/[^0-9+\-\s()]/g, "").slice(0, 25);
   }
 
+  function parseImageFrame(url) {
+    const raw = String(url || "").trim();
+    const hashIdx = raw.indexOf("#");
+    const baseUrl = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+    const hashPart = hashIdx >= 0 ? raw.slice(hashIdx + 1) : "";
+    const match = /^frame=([0-9]+(?:\.[0-9]+)?),([0-9]+(?:\.[0-9]+)?),([0-9]+(?:\.[0-9]+)?)$/i.exec(hashPart);
+    if (!match) {
+      return { baseUrl, zoom: 1, posX: 50, posY: 50, hasCustomFrame: false };
+    }
+    const clamp = (val, min, max, fallback) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+    };
+    const zoom = Number(clamp(match[1], 1, 3, 1).toFixed(2));
+    const posX = Number(clamp(match[2], 0, 100, 50).toFixed(1));
+    const posY = Number(clamp(match[3], 0, 100, 50).toFixed(1));
+    const hasCustomFrame = zoom > 1.005 || Math.abs(posX - 50) > 0.2 || Math.abs(posY - 50) > 0.2;
+    return { baseUrl, zoom, posX, posY, hasCustomFrame };
+  }
+
+  function formatFramedImageUrl(url, { zoom = 1, posX = 50, posY = 50 } = {}) {
+    const { baseUrl } = parseImageFrame(url);
+    const z = Math.min(3, Math.max(1, Number(zoom) || 1));
+    const x = Math.min(100, Math.max(0, Number.isFinite(Number(posX)) ? Number(posX) : 50));
+    const y = Math.min(100, Math.max(0, Number.isFinite(Number(posY)) ? Number(posY) : 50));
+    if (z <= 1.005 && Math.abs(x - 50) < 0.2 && Math.abs(y - 50) < 0.2) {
+      return baseUrl;
+    }
+    return `${baseUrl}#frame=${z.toFixed(2)},${x.toFixed(1)},${y.toFixed(1)}`;
+  }
+
+  function getImageFrameAttrs(url) {
+    const frame = parseImageFrame(url);
+    if (!frame.hasCustomFrame) return "";
+    return `data-framed-img="1" style="--frame-zoom: ${frame.zoom}; object-position: ${frame.posX}% ${frame.posY}%; transform-origin: ${frame.posX}% ${frame.posY}%;"`;
+  }
+
   function sanitizeImageUrl(url) {
     const raw = String(url || "").trim();
     if (!raw) return "/assets/eyeconic-logo.jpg";
@@ -173,6 +220,20 @@
       }
     } catch {}
     return "/assets/eyeconic-logo.jpg";
+  }
+
+  const CSP_IMAGE_ALLOWED_HOSTS = new Set(["inolzqwmaewoqmocyynt.supabase.co", "cdn.xpress.site"]);
+
+  function isCspAllowedImageUrl(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return false;
+    if (raw.startsWith("/") && !raw.startsWith("//")) return true;
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === "https:" && CSP_IMAGE_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
   }
 
   function isValidUuid(val) {
@@ -557,6 +618,8 @@
     return data && data.found ? data.order : null;
   }
 
+  let adminRefreshPromise = null;
+
   function loadAdminSession() {
     localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
     try {
@@ -567,6 +630,9 @@
         const isAdmin = claims && claims.app_metadata && claims.app_metadata.role === "admin";
         if (isNotExpired && isAdmin) {
           return raw;
+        }
+        if (isAdmin && raw.refresh_token) {
+          return null;
         }
       }
     } catch {}
@@ -580,6 +646,7 @@
       sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
       return;
     }
+    const existing = safeJsonParseLocal(sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY), null);
     const claims = parseJwtPayload(session.access_token);
     const expiresAt =
       claims && typeof claims.exp === "number"
@@ -587,14 +654,89 @@
         : session.expires_in
           ? Date.now() + (session.expires_in - 60) * 1000
           : Date.now() + 3500 * 1000;
-    sessionStorage.setItem(
-      ADMIN_SESSION_STORAGE_KEY,
-      JSON.stringify({
-        access_token: session.access_token,
-        expires_at: expiresAt,
-        email: (claims && claims.email) || ""
-      })
-    );
+    const saved = {
+      access_token: session.access_token,
+      refresh_token: session.refresh_token || (existing && existing.refresh_token) || "",
+      expires_at: expiresAt,
+      email: (claims && claims.email) || ""
+    };
+    sessionStorage.setItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify(saved));
+    return saved;
+  }
+
+  async function refreshAdminSession() {
+    if (adminRefreshPromise) return adminRefreshPromise;
+    const raw = safeJsonParseLocal(sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY), null);
+    if (!raw || typeof raw.refresh_token !== "string" || !raw.refresh_token) {
+      saveAdminSession(null);
+      return null;
+    }
+    adminRefreshPromise = (async () => {
+      try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_KEY
+          },
+          body: JSON.stringify({ refresh_token: raw.refresh_token })
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || !data.access_token) {
+          saveAdminSession(null);
+          return null;
+        }
+        const claims = parseJwtPayload(data.access_token);
+        if (!claims || !claims.app_metadata || claims.app_metadata.role !== "admin") {
+          saveAdminSession(null);
+          return null;
+        }
+        return saveAdminSession(data);
+      } catch {
+        return null;
+      } finally {
+        adminRefreshPromise = null;
+      }
+    })();
+    return adminRefreshPromise;
+  }
+
+  async function getValidAdminToken(fallbackToken) {
+    const raw = safeJsonParseLocal(sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY), null);
+    if (raw && typeof raw.access_token === "string") {
+      const claims = parseJwtPayload(raw.access_token);
+      const isAdmin = claims && claims.app_metadata && claims.app_metadata.role === "admin";
+      if (isAdmin && claims && typeof claims.exp === "number") {
+        if (claims.exp * 1000 > Date.now() + 60000) {
+          return raw.access_token;
+        }
+        if (raw.refresh_token) {
+          const refreshed = await refreshAdminSession();
+          if (refreshed && refreshed.access_token) {
+            return refreshed.access_token;
+          }
+        }
+      }
+    }
+    return fallbackToken || "";
+  }
+
+  async function fetchWithAdminAuth(makeRequest, fallbackToken, fallbackMsg) {
+    let token = await getValidAdminToken(fallbackToken);
+    if (!token) {
+      saveAdminSession(null);
+      throw new Error("Session expired. Please sign in again.");
+    }
+    let res = await makeRequest(token);
+    if (res.status === 401) {
+      const refreshed = await refreshAdminSession();
+      if (refreshed && refreshed.access_token) {
+        token = refreshed.access_token;
+        res = await makeRequest(token);
+      }
+    }
+    await handleAdminResponse(res, fallbackMsg);
+    return res;
   }
 
   async function supabaseAdminSignIn(email, password) {
@@ -658,10 +800,11 @@
   }
 
   async function supabaseAdminFetchOrders(accessToken) {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?select=*&order=created_at.desc`, {
-      headers: adminHeaders(accessToken)
-    });
-    await handleAdminResponse(res, "Could not load orders");
+    const res = await fetchWithAdminAuth(
+      (tok) => fetch(`${SUPABASE_URL}/rest/v1/orders?select=*&order=created_at.desc`, { headers: adminHeaders(tok) }),
+      accessToken,
+      "Could not load orders"
+    );
     const data = await res.json().catch(() => []);
     return Array.isArray(data) ? data : [];
   }
@@ -673,33 +816,42 @@
       tracking_id: String(patch.tracking_id || "").trim().slice(0, 80) || null,
       tracking_note: String(patch.tracking_note || "").trim().slice(0, 200) || null
     };
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(rowId)}`, {
-      method: "PATCH",
-      headers: adminHeaders(accessToken, {
-        "Content-Type": "application/json",
-        Prefer: "return=minimal"
-      }),
-      body: JSON.stringify(allowedPatch)
-    });
-    await handleAdminResponse(res, "Update failed");
+    await fetchWithAdminAuth(
+      (tok) =>
+        fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(rowId)}`, {
+          method: "PATCH",
+          headers: adminHeaders(tok, {
+            "Content-Type": "application/json",
+            Prefer: "return=minimal"
+          }),
+          body: JSON.stringify(allowedPatch)
+        }),
+      accessToken,
+      "Update failed"
+    );
     return true;
   }
 
   async function supabaseAdminDeleteOrder(accessToken, rowId) {
     if (!isValidUuid(rowId)) throw new Error("Invalid order identifier");
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(rowId)}`, {
-      method: "DELETE",
-      headers: adminHeaders(accessToken, { Prefer: "return=minimal" })
-    });
-    await handleAdminResponse(res, "Delete failed");
+    await fetchWithAdminAuth(
+      (tok) =>
+        fetch(`${SUPABASE_URL}/rest/v1/orders?id=eq.${encodeURIComponent(rowId)}`, {
+          method: "DELETE",
+          headers: adminHeaders(tok, { Prefer: "return=minimal" })
+        }),
+      accessToken,
+      "Delete failed"
+    );
     return true;
   }
 
   async function supabaseAdminFetchProducts(accessToken) {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/products?select=*&order=created_at.desc`, {
-      headers: adminHeaders(accessToken)
-    });
-    await handleAdminResponse(res, "Could not load products");
+    const res = await fetchWithAdminAuth(
+      (tok) => fetch(`${SUPABASE_URL}/rest/v1/products?select=*&order=created_at.desc`, { headers: adminHeaders(tok) }),
+      accessToken,
+      "Could not load products"
+    );
     const data = await res.json().catch(() => []);
     return Array.isArray(data) ? data.map((row, idx) => normalizeProductRow(row, idx)) : [];
   }
@@ -717,37 +869,45 @@
       ? `${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(existingId)}`
       : `${SUPABASE_URL}/rest/v1/products`;
 
-    const res = await fetch(url, {
-      method: isEdit ? "PATCH" : "POST",
-      headers: adminHeaders(accessToken, {
-        "Content-Type": "application/json",
-        Prefer: "return=representation"
-      }),
-      body: JSON.stringify(cleanPayload)
-    });
-    await handleAdminResponse(res, isEdit ? "Failed to update product" : "Failed to create product");
+    const res = await fetchWithAdminAuth(
+      (tok) =>
+        fetch(url, {
+          method: isEdit ? "PATCH" : "POST",
+          headers: adminHeaders(tok, {
+            "Content-Type": "application/json",
+            Prefer: "return=representation"
+          }),
+          body: JSON.stringify(cleanPayload)
+        }),
+      accessToken,
+      isEdit ? "Failed to update product" : "Failed to create product"
+    );
     const rows = await res.json().catch(() => []);
     return Array.isArray(rows) && rows[0] ? normalizeProductRow(rows[0], 0) : null;
   }
 
   async function supabaseAdminPatchProduct(accessToken, rowId, patch) {
     if (!isValidUuid(rowId)) throw new Error("Invalid product identifier");
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(rowId)}`, {
-      method: "PATCH",
-      headers: adminHeaders(accessToken, {
-        "Content-Type": "application/json",
-        Prefer: "return=minimal"
-      }),
-      body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() })
-    });
-    await handleAdminResponse(res, "Product update failed");
+    await fetchWithAdminAuth(
+      (tok) =>
+        fetch(`${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(rowId)}`, {
+          method: "PATCH",
+          headers: adminHeaders(tok, {
+            "Content-Type": "application/json",
+            Prefer: "return=minimal"
+          }),
+          body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() })
+        }),
+      accessToken,
+      "Product update failed"
+    );
     return true;
   }
 
   function extractStorageObjectPath(publicUrl) {
     const prefix = `${SUPABASE_URL}/storage/v1/object/public/${PRODUCT_IMAGES_BUCKET}/`;
     if (!String(publicUrl || "").startsWith(prefix)) return null;
-    return decodeURIComponent(String(publicUrl).slice(prefix.length).split("?")[0]);
+    return decodeURIComponent(String(publicUrl).slice(prefix.length).split("#")[0].split("?")[0]);
   }
 
   async function supabaseAdminUploadProductImage(accessToken, file, slugHint = "item") {
@@ -762,17 +922,21 @@
     const rand = Math.random().toString(36).slice(2, 8);
     const objectPath = `${safeSlug}/${Date.now()}-${rand}.${ext}`;
 
-    const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${PRODUCT_IMAGES_BUCKET}/${objectPath}`, {
-      method: "POST",
-      headers: {
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": file.type,
-        "x-upsert": "true"
-      },
-      body: file
-    });
-    await handleAdminResponse(res, `Upload failed for ${file.name}`);
+    await fetchWithAdminAuth(
+      (tok) =>
+        fetch(`${SUPABASE_URL}/storage/v1/object/${PRODUCT_IMAGES_BUCKET}/${objectPath}`, {
+          method: "POST",
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${tok}`,
+            "Content-Type": file.type,
+            "x-upsert": "true"
+          },
+          body: file
+        }),
+      accessToken,
+      `Upload failed for ${file.name}`
+    );
     return `${SUPABASE_URL}/storage/v1/object/public/${PRODUCT_IMAGES_BUCKET}/${objectPath}`;
   }
 
@@ -780,9 +944,11 @@
     const objectPath = extractStorageObjectPath(publicUrl);
     if (!objectPath) return false;
     try {
+      const token = await getValidAdminToken(accessToken);
+      if (!token) return false;
       const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${PRODUCT_IMAGES_BUCKET}/${objectPath}`, {
         method: "DELETE",
-        headers: adminHeaders(accessToken)
+        headers: adminHeaders(token)
       });
       return res.ok;
     } catch {
@@ -792,11 +958,15 @@
 
   async function supabaseAdminDeleteProduct(accessToken, product) {
     if (!product || !isValidUuid(product.id)) throw new Error("Invalid product identifier");
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(product.id)}`, {
-      method: "DELETE",
-      headers: adminHeaders(accessToken, { Prefer: "return=minimal" })
-    });
-    await handleAdminResponse(res, "Failed to delete product");
+    await fetchWithAdminAuth(
+      (tok) =>
+        fetch(`${SUPABASE_URL}/rest/v1/products?id=eq.${encodeURIComponent(product.id)}`, {
+          method: "DELETE",
+          headers: adminHeaders(tok, { Prefer: "return=minimal" })
+        }),
+      accessToken,
+      "Failed to delete product"
+    );
     for (const imgUrl of product.images || []) {
       await supabaseAdminDeleteStorageImage(accessToken, imgUrl);
     }
@@ -804,51 +974,732 @@
   }
 
   async function supabaseAdminFetchTickets(accessToken) {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/support_tickets?select=*&order=updated_at.desc`, {
-      headers: adminHeaders(accessToken)
-    });
-    await handleAdminResponse(res, "Could not load support tickets");
+    const res = await fetchWithAdminAuth(
+      (tok) => fetch(`${SUPABASE_URL}/rest/v1/support_tickets?select=*&order=updated_at.desc`, { headers: adminHeaders(tok) }),
+      accessToken,
+      "Could not load support tickets"
+    );
     const data = await res.json().catch(() => []);
     return Array.isArray(data) ? data : [];
   }
 
   async function supabaseAdminUpdateTicketStatus(accessToken, rowId, status) {
     if (!isValidUuid(rowId)) throw new Error("Invalid ticket identifier");
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/support_tickets?id=eq.${encodeURIComponent(rowId)}`, {
-      method: "PATCH",
-      headers: adminHeaders(accessToken, {
-        "Content-Type": "application/json",
-        Prefer: "return=minimal"
-      }),
-      body: JSON.stringify({ status, updated_at: new Date().toISOString() })
-    });
-    await handleAdminResponse(res, "Could not update ticket status");
+    await fetchWithAdminAuth(
+      (tok) =>
+        fetch(`${SUPABASE_URL}/rest/v1/support_tickets?id=eq.${encodeURIComponent(rowId)}`, {
+          method: "PATCH",
+          headers: adminHeaders(tok, {
+            "Content-Type": "application/json",
+            Prefer: "return=minimal"
+          }),
+          body: JSON.stringify({ status, updated_at: new Date().toISOString() })
+        }),
+      accessToken,
+      "Could not update ticket status"
+    );
     return true;
   }
 
   async function supabaseAdminSendTicketReply(accessToken, ticketId, replyMessage, status) {
-    const res = await fetch("/.netlify/functions/ticket-reply", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`
-      },
-      body: JSON.stringify({
-        id: isValidUuid(ticketId) ? ticketId : undefined,
-        ticketId: !isValidUuid(ticketId) ? ticketId : undefined,
-        replyMessage,
-        status
-      })
-    });
+    const res = await fetchWithAdminAuth(
+      (tok) =>
+        fetch("/.netlify/functions/ticket-reply", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${tok}`
+          },
+          body: JSON.stringify({
+            id: isValidUuid(ticketId) ? ticketId : undefined,
+            ticketId: !isValidUuid(ticketId) ? ticketId : undefined,
+            replyMessage,
+            status
+          })
+        }),
+      accessToken,
+      "Could not send reply"
+    );
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) {
-      saveAdminSession(null);
-      throw new Error("Session expired. Please sign in again.");
-    }
-    if (!res.ok || !data.sent) {
+    if (!data.sent) {
       throw new Error(data.error || "Could not send reply");
     }
     return data;
+  }
+
+  // --- Customer Auth & Session Storage (isolated from Admin sessionStorage) ---
+  let customerRefreshPromise = null;
+
+  function loadCustomerSessionRaw() {
+    return safeJsonParseLocal(localStorage.getItem(CUSTOMER_SESSION_STORAGE_KEY), null);
+  }
+
+  function loadCustomerSession() {
+    try {
+      const raw = loadCustomerSessionRaw();
+      if (raw && typeof raw.access_token === "string") {
+        const claims = parseJwtPayload(raw.access_token);
+        const isNotExpired = claims && typeof claims.exp === "number" && claims.exp * 1000 > Date.now() + 10000;
+        const userId = raw.user_id || (claims && claims.sub) || "";
+        if (isNotExpired && userId) {
+          return { ...raw, user_id: userId };
+        }
+        if (userId && raw.refresh_token) {
+          return null;
+        }
+      }
+    } catch {}
+    localStorage.removeItem(CUSTOMER_SESSION_STORAGE_KEY);
+    return null;
+  }
+
+  function saveCustomerSession(authData, overrideUsername = "") {
+    if (!authData || !authData.access_token) {
+      localStorage.removeItem(CUSTOMER_SESSION_STORAGE_KEY);
+      updateHeaderAccountUI();
+      return null;
+    }
+    const existing = loadCustomerSessionRaw();
+    const claims = parseJwtPayload(authData.access_token);
+    const userObj = authData.user || {};
+    const userId = userObj.id || (claims && claims.sub) || (existing && existing.user_id) || "";
+    const email = (userObj.email || (claims && claims.email) || (existing && existing.email) || "").toLowerCase();
+    const metaUsername =
+      (overrideUsername && String(overrideUsername).trim()) ||
+      (userObj.user_metadata && userObj.user_metadata.username) ||
+      (claims && claims.user_metadata && claims.user_metadata.username) ||
+      (existing && existing.username) ||
+      (email ? email.split("@")[0] : "Member");
+    const expiresAt =
+      claims && typeof claims.exp === "number"
+        ? claims.exp * 1000
+        : authData.expires_in
+          ? Date.now() + (authData.expires_in - 60) * 1000
+          : Date.now() + 3500 * 1000;
+    const saved = {
+      access_token: authData.access_token,
+      refresh_token: authData.refresh_token || (existing && existing.refresh_token) || "",
+      expires_at: expiresAt,
+      user_id: userId,
+      email,
+      username: String(metaUsername).slice(0, 40)
+    };
+    localStorage.setItem(CUSTOMER_SESSION_STORAGE_KEY, JSON.stringify(saved));
+    updateHeaderAccountUI();
+    return saved;
+  }
+
+  async function getValidCustomerSession() {
+    const raw = loadCustomerSessionRaw();
+    if (!raw || typeof raw.access_token !== "string") {
+      return null;
+    }
+    const claims = parseJwtPayload(raw.access_token);
+    const userId = raw.user_id || (claims && claims.sub) || "";
+    if (claims && typeof claims.exp === "number" && claims.exp * 1000 > Date.now() + 60000 && userId) {
+      return { ...raw, user_id: userId };
+    }
+    if (!raw.refresh_token) {
+      saveCustomerSession(null);
+      return null;
+    }
+    if (customerRefreshPromise) return customerRefreshPromise;
+    customerRefreshPromise = (async () => {
+      try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_KEY
+          },
+          body: JSON.stringify({ refresh_token: raw.refresh_token })
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || !data.access_token) {
+          saveCustomerSession(null);
+          return null;
+        }
+        return saveCustomerSession(data);
+      } catch {
+        return null;
+      } finally {
+        customerRefreshPromise = null;
+      }
+    })();
+    return customerRefreshPromise;
+  }
+
+  async function hydrateCustomerProfileUsername(accessToken, userId) {
+    if (!accessToken || !userId) return;
+    try {
+      const res = await fetch(
+        `${SUPABASE_URL}/rest/v1/customer_profiles?id=eq.${encodeURIComponent(userId)}&select=username&limit=1`,
+        {
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${accessToken}`
+          }
+        }
+      );
+      if (!res.ok) return;
+      const rows = await res.json().catch(() => []);
+      if (Array.isArray(rows) && rows[0] && rows[0].username) {
+        const current = loadCustomerSessionRaw();
+        if (current && current.access_token) {
+          saveCustomerSession(current, rows[0].username);
+        }
+      }
+    } catch {}
+  }
+
+  async function customerSignOut() {
+    const existing = loadCustomerSessionRaw();
+    const token = existing && existing.access_token;
+    saveCustomerSession(null);
+    if (token) {
+      try {
+        await fetch(`${SUPABASE_URL}/auth/v1/logout`, {
+          method: "POST",
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${token}`
+          }
+        });
+      } catch {}
+    }
+    showToast("Signed out of your Eyeconic account");
+    const path = window.location.pathname.replace(/\/+$/, "") || "/";
+    if (path === "/account" || path === "/cart") {
+      renderRoute();
+    }
+  }
+
+  function updateHeaderAccountUI() {
+    const session = loadCustomerSession();
+    const signedIn = Boolean(session && session.user_id);
+    const labelText = signedIn ? `@${session.username || "Member"}` : "Sign In";
+    const drawerText = signedIn ? `@${session.username || "Member"} (Account)` : "Sign In / Register";
+    const targetHref = signedIn ? "/account" : "/login";
+
+    ["headerAccountLink", "mobileHeaderAccountLink", "drawerAccountLink"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.setAttribute("href", targetHref);
+      }
+    });
+
+    document.querySelectorAll("[data-account-label]").forEach((el) => {
+      el.textContent = el.closest("#drawerAccountLink") ? drawerText : labelText;
+    });
+    document.querySelectorAll("[data-account-dot]").forEach((el) => {
+      el.classList.toggle("hidden", !signedIn);
+    });
+    document.querySelectorAll("[data-customer-logout]").forEach((btn) => {
+      btn.classList.toggle("hidden", !signedIn);
+    });
+  }
+
+  async function renderSignup(searchParams = new URLSearchParams(window.location.search)) {
+    document.title = "Create Account | Eyeconic";
+    setActiveNav("");
+
+    const rawNext = searchParams.get("next");
+    const nextPath = rawNext ? sanitizeNextRedirect(rawNext, "/") : "/";
+    const loginHref = rawNext ? `/login?next=${encodeURIComponent(nextPath)}` : "/login";
+
+    const existing = await getValidCustomerSession();
+    if (existing) {
+      if (rawNext) {
+        navigateTo(nextPath);
+        return;
+      }
+      navigateTo("/account");
+      return;
+    }
+
+    appMain.innerHTML = `
+      <section class="bg-background py-12 md:py-16">
+        <div class="max-w-md mx-auto px-4">
+          <div class="bg-[#D7C6B4] border border-border rounded-xl p-6 sm:p-8 shadow-sm space-y-5">
+            <div class="text-center space-y-1">
+              <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#471D1F]">Eyeconic Member Access</span>
+              <h1 class="font-urbanist font-semibold text-2xl text-[#32191D]">Create Account</h1>
+              <p class="text-xs font-ibm-plex-sans text-[#6E534F]">Sign up with a username, email, and 6-digit email OTP verification.</p>
+            </div>
+
+            <form id="customerSignupForm" class="space-y-3.5">
+              <div>
+                <label for="signupUsername" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Username</label>
+                <input type="text" id="signupUsername" required minlength="2" maxlength="40" autocomplete="username" placeholder="e.g. aarav_styles" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              </div>
+              <div>
+                <label for="signupEmail" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Email Address</label>
+                <input type="email" id="signupEmail" required maxlength="150" autocomplete="email" placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              </div>
+              <div>
+                <label for="signupPassword" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Password (min 6 characters)</label>
+                <input type="password" id="signupPassword" required minlength="6" maxlength="128" autocomplete="new-password" placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              </div>
+              <p id="signupErrorBox" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
+              <button type="submit" id="signupSubmitBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+                Continue &amp; Send Verification Code
+              </button>
+            </form>
+
+            <form id="customerSignupOtpForm" class="hidden space-y-3.5">
+              <div class="rounded-lg bg-[#EEE2D4] border border-border p-3 text-xs font-ibm-plex-sans text-[#32191D]">
+                We sent a 6-digit verification code to <strong id="signupOtpEmailLabel"></strong>.
+              </div>
+              <div>
+                <label for="signupOtpCode" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">6-Digit Email OTP Code</label>
+                <input type="text" id="signupOtpCode" required minlength="6" maxlength="12" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter 6-digit code" class="w-full px-3.5 py-2.5 text-sm font-mono tracking-widest text-center text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              </div>
+              <p id="signupOtpErrorBox" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
+              <button type="submit" id="signupOtpVerifyBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+                Verify Email &amp; Continue
+              </button>
+              <button type="button" id="signupResendOtpBtn" class="w-full py-2 text-xs font-ibm-plex-sans text-[#471D1F] underline cursor-pointer">
+                Resend Verification Code
+              </button>
+            </form>
+
+            <div class="text-center pt-2 border-t border-border text-xs font-ibm-plex-sans text-[#6E534F]">
+              Already have an account? <a href="${escapeHtml(loginHref)}" data-link class="font-semibold text-[#471D1F] underline">Sign In</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+
+    let pendingEmail = "";
+    let pendingUsername = "";
+
+    const signupForm = document.getElementById("customerSignupForm");
+    const otpForm = document.getElementById("customerSignupOtpForm");
+    const errBox = document.getElementById("signupErrorBox");
+    const otpErrBox = document.getElementById("signupOtpErrorBox");
+
+    signupForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errBox.classList.add("hidden");
+      const btn = document.getElementById("signupSubmitBtn");
+      const username = document.getElementById("signupUsername").value.trim();
+      const email = document.getElementById("signupEmail").value.trim().toLowerCase();
+      const password = document.getElementById("signupPassword").value;
+
+      if (username.length < 2 || username.length > 40) {
+        errBox.textContent = "Username must be 2 to 40 characters.";
+        errBox.classList.remove("hidden");
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = "Creating Account...";
+      try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_KEY
+          },
+          body: JSON.stringify({
+            email,
+            password,
+            data: { username }
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.msg || data.error_description || data.message || "Could not create account");
+        }
+
+        if (data.access_token) {
+          const saved = saveCustomerSession(data, username);
+          if (saved) await hydrateCustomerProfileUsername(saved.access_token, saved.user_id);
+          showToast(`Welcome to Eyeconic, @${username}!`);
+          navigateTo(nextPath);
+          return;
+        }
+
+        pendingEmail = email;
+        pendingUsername = username;
+        document.getElementById("signupOtpEmailLabel").textContent = email;
+        signupForm.classList.add("hidden");
+        otpForm.classList.remove("hidden");
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Continue & Send Verification Code";
+      }
+    });
+
+    otpForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      otpErrBox.classList.add("hidden");
+      const verifyBtn = document.getElementById("signupOtpVerifyBtn");
+      const token = document.getElementById("signupOtpCode").value.trim();
+
+      verifyBtn.disabled = true;
+      verifyBtn.textContent = "Verifying...";
+      try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/verify`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_KEY
+          },
+          body: JSON.stringify({
+            email: pendingEmail,
+            token,
+            type: "signup"
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.access_token) {
+          throw new Error(data.msg || data.error_description || data.message || "Invalid or expired verification code");
+        }
+        const saved = saveCustomerSession(data, pendingUsername);
+        if (saved) await hydrateCustomerProfileUsername(saved.access_token, saved.user_id);
+        showToast(`Email verified — welcome @${(saved && saved.username) || pendingUsername}!`);
+        navigateTo(nextPath);
+      } catch (err) {
+        otpErrBox.textContent = err.message;
+        otpErrBox.classList.remove("hidden");
+      } finally {
+        verifyBtn.disabled = false;
+        verifyBtn.textContent = "Verify Email & Continue";
+      }
+    });
+
+    document.getElementById("signupResendOtpBtn").addEventListener("click", async () => {
+      if (!pendingEmail) return;
+      otpErrBox.classList.add("hidden");
+      try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/resend`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_KEY
+          },
+          body: JSON.stringify({ type: "signup", email: pendingEmail })
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.msg || d.message || "Unable to resend code right now");
+        }
+        showToast("Verification code re-sent to your email");
+      } catch (err) {
+        otpErrBox.textContent = err.message;
+        otpErrBox.classList.remove("hidden");
+      }
+    });
+  }
+
+  async function renderLogin(searchParams = new URLSearchParams(window.location.search)) {
+    document.title = "Sign In | Eyeconic";
+    setActiveNav("");
+
+    const rawNext = searchParams.get("next");
+    const nextPath = rawNext ? sanitizeNextRedirect(rawNext, "/") : "/";
+    const signupHref = rawNext ? `/signup?next=${encodeURIComponent(nextPath)}` : "/signup";
+
+    const existing = await getValidCustomerSession();
+    if (existing) {
+      if (rawNext) {
+        navigateTo(nextPath);
+        return;
+      }
+      navigateTo("/account");
+      return;
+    }
+
+    appMain.innerHTML = `
+      <section class="bg-background py-12 md:py-16">
+        <div class="max-w-md mx-auto px-4">
+          <div class="bg-[#D7C6B4] border border-border rounded-xl p-6 sm:p-8 shadow-sm space-y-5">
+            <div class="text-center space-y-1">
+              <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#471D1F]">Eyeconic Account</span>
+              <h1 class="font-urbanist font-semibold text-2xl text-[#32191D]">Sign In</h1>
+              <p class="text-xs font-ibm-plex-sans text-[#6E534F]">Sign in with your password or an email OTP code to complete checkout.</p>
+            </div>
+
+            <div class="grid grid-cols-2 bg-[#EEE2D4] p-1 rounded-lg border border-border">
+              <button type="button" id="loginTabPasswordBtn" class="py-2 rounded-md text-xs font-ibm-plex-sans font-semibold bg-primary text-primary-foreground cursor-pointer transition-colors">
+                Password
+              </button>
+              <button type="button" id="loginTabOtpBtn" class="py-2 rounded-md text-xs font-ibm-plex-sans font-semibold text-[#471D1F] cursor-pointer transition-colors">
+                Email OTP
+              </button>
+            </div>
+
+            <!-- Password Login -->
+            <form id="customerLoginPassForm" class="space-y-3.5">
+              <div>
+                <label for="loginPassEmail" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Email Address</label>
+                <input type="email" id="loginPassEmail" required maxlength="150" autocomplete="email" placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              </div>
+              <div>
+                <label for="loginPassSecret" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Password</label>
+                <input type="password" id="loginPassSecret" required maxlength="128" autocomplete="current-password" placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+              </div>
+              <p id="loginPassError" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
+              <button type="submit" id="loginPassSubmitBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+                Sign In with Password
+              </button>
+            </form>
+
+            <!-- Email OTP Login -->
+            <div id="customerLoginOtpWrap" class="hidden space-y-3.5">
+              <form id="customerLoginOtpSendForm" class="space-y-3.5">
+                <div>
+                  <label for="loginOtpEmail" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Registered Email Address</label>
+                  <input type="email" id="loginOtpEmail" required maxlength="150" autocomplete="email" placeholder="you@example.com" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+                </div>
+                <p id="loginOtpSendError" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
+                <button type="submit" id="loginOtpSendBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+                  Send 6-Digit Login Code
+                </button>
+              </form>
+
+              <form id="customerLoginOtpVerifyForm" class="hidden space-y-3.5">
+                <div class="rounded-lg bg-[#EEE2D4] border border-border p-3 text-xs font-ibm-plex-sans text-[#32191D]">
+                  Enter the 6-digit login code sent to <strong id="loginOtpEmailLabel"></strong>.
+                </div>
+                <div>
+                  <label for="loginOtpCode" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">6-Digit OTP Code</label>
+                  <input type="text" id="loginOtpCode" required minlength="6" maxlength="12" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter 6-digit code" class="w-full px-3.5 py-2.5 text-sm font-mono tracking-widest text-center text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
+                </div>
+                <p id="loginOtpVerifyError" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
+                <button type="submit" id="loginOtpVerifyBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+                  Verify Code &amp; Sign In
+                </button>
+                <button type="button" id="loginOtpBackBtn" class="w-full py-1.5 text-xs font-ibm-plex-sans text-[#471D1F] underline cursor-pointer">
+                  Use a different email
+                </button>
+              </form>
+            </div>
+
+            <div class="text-center pt-2 border-t border-border text-xs font-ibm-plex-sans text-[#6E534F]">
+              New to Eyeconic? <a href="${escapeHtml(signupHref)}" data-link class="font-semibold text-[#471D1F] underline">Create Account</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+
+    const tabPassBtn = document.getElementById("loginTabPasswordBtn");
+    const tabOtpBtn = document.getElementById("loginTabOtpBtn");
+    const passForm = document.getElementById("customerLoginPassForm");
+    const otpWrap = document.getElementById("customerLoginOtpWrap");
+
+    const setLoginTab = (mode) => {
+      const isPass = mode === "password";
+      tabPassBtn.className = `py-2 rounded-md text-xs font-ibm-plex-sans font-semibold cursor-pointer transition-colors ${isPass ? "bg-primary text-primary-foreground" : "text-[#471D1F]"}`;
+      tabOtpBtn.className = `py-2 rounded-md text-xs font-ibm-plex-sans font-semibold cursor-pointer transition-colors ${!isPass ? "bg-primary text-primary-foreground" : "text-[#471D1F]"}`;
+      passForm.classList.toggle("hidden", !isPass);
+      otpWrap.classList.toggle("hidden", isPass);
+    };
+
+    tabPassBtn.addEventListener("click", () => setLoginTab("password"));
+    tabOtpBtn.addEventListener("click", () => setLoginTab("otp"));
+
+    passForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById("loginPassError");
+      const btn = document.getElementById("loginPassSubmitBtn");
+      errBox.classList.add("hidden");
+      btn.disabled = true;
+      btn.textContent = "Signing In...";
+      try {
+        const email = document.getElementById("loginPassEmail").value.trim().toLowerCase();
+        const password = document.getElementById("loginPassSecret").value;
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_KEY
+          },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.access_token) {
+          throw new Error(data.error_description || data.msg || data.message || "Invalid email or password");
+        }
+        const saved = saveCustomerSession(data);
+        if (saved) await hydrateCustomerProfileUsername(saved.access_token, saved.user_id);
+        const latest = loadCustomerSession() || saved;
+        showToast(`Signed in as @${(latest && latest.username) || "Member"}`);
+        navigateTo(nextPath);
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Sign In with Password";
+      }
+    });
+
+    let otpEmail = "";
+    const otpSendForm = document.getElementById("customerLoginOtpSendForm");
+    const otpVerifyForm = document.getElementById("customerLoginOtpVerifyForm");
+    const otpSendErr = document.getElementById("loginOtpSendError");
+    const otpVerifyErr = document.getElementById("loginOtpVerifyError");
+
+    otpSendForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      otpSendErr.classList.add("hidden");
+      const btn = document.getElementById("loginOtpSendBtn");
+      otpEmail = document.getElementById("loginOtpEmail").value.trim().toLowerCase();
+      btn.disabled = true;
+      btn.textContent = "Sending Code...";
+      try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/otp`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_KEY
+          },
+          body: JSON.stringify({ email: otpEmail, create_user: false })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const rawMsg = String(data.msg || data.error_description || data.message || "");
+          if (rawMsg.toLowerCase().includes("signup") || res.status === 422) {
+            otpSendErr.innerHTML = `No account exists for this email yet. <a href="${escapeHtml(signupHref)}" data-link class="underline font-semibold">Create an account first</a>.`;
+            otpSendErr.classList.remove("hidden");
+            return;
+          }
+          throw new Error(rawMsg || "Could not send OTP code");
+        }
+        document.getElementById("loginOtpEmailLabel").textContent = otpEmail;
+        otpSendForm.classList.add("hidden");
+        otpVerifyForm.classList.remove("hidden");
+      } catch (err) {
+        otpSendErr.textContent = err.message;
+        otpSendErr.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Send 6-Digit Login Code";
+      }
+    });
+
+    otpVerifyForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      otpVerifyErr.classList.add("hidden");
+      const btn = document.getElementById("loginOtpVerifyBtn");
+      const token = document.getElementById("loginOtpCode").value.trim();
+      btn.disabled = true;
+      btn.textContent = "Verifying...";
+      try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/verify`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_KEY
+          },
+          body: JSON.stringify({ email: otpEmail, token, type: "email" })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.access_token) {
+          throw new Error(data.msg || data.error_description || data.message || "Invalid or expired OTP code");
+        }
+        const saved = saveCustomerSession(data);
+        if (saved) await hydrateCustomerProfileUsername(saved.access_token, saved.user_id);
+        const latest = loadCustomerSession() || saved;
+        showToast(`Signed in as @${(latest && latest.username) || "Member"}`);
+        navigateTo(nextPath);
+      } catch (err) {
+        otpVerifyErr.textContent = err.message;
+        otpVerifyErr.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Verify Code & Sign In";
+      }
+    });
+
+    document.getElementById("loginOtpBackBtn").addEventListener("click", () => {
+      otpVerifyForm.classList.add("hidden");
+      otpSendForm.classList.remove("hidden");
+    });
+  }
+
+  async function renderAccount() {
+    document.title = "My Account | Eyeconic";
+    setActiveNav("");
+
+    const session = await getValidCustomerSession();
+    if (!session) {
+      navigateTo("/login?next=/account");
+      return;
+    }
+
+    await hydrateCustomerProfileUsername(session.access_token, session.user_id);
+    const active = loadCustomerSession() || session;
+
+    let myOrders = [];
+    try {
+      const ordRes = await fetch(
+        `${SUPABASE_URL}/rest/v1/orders?user_id=eq.${encodeURIComponent(active.user_id)}&select=order_id,status,tracking_id,tracking_note,total,items,created_at&order=created_at.desc`,
+        {
+          headers: {
+            apikey: SUPABASE_KEY,
+            Authorization: `Bearer ${active.access_token}`
+          }
+        }
+      );
+      if (ordRes.ok) {
+        const rows = await ordRes.json().catch(() => []);
+        if (Array.isArray(rows)) myOrders = rows;
+      }
+    } catch {}
+
+    const ordersHtml = myOrders.length
+      ? myOrders
+          .map(
+            (ord) => `
+              <div class="rounded-lg bg-[#FAF5EF] border border-border p-4 space-y-1.5 text-xs font-ibm-plex-sans">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="font-mono font-bold text-[#32191D]">${escapeHtml(ord.order_id)}</span>
+                  <span class="font-semibold text-[#471D1F]">₹${formatINR(ord.total)}</span>
+                </div>
+                <p class="text-[#32191D]">${escapeHtml(ord.status || "Confirmed")}</p>
+                ${ord.tracking_id ? `<p class="font-mono text-[11px] text-green-800">India Post ID: <strong>${escapeHtml(ord.tracking_id)}</strong></p>` : ""}
+                <p class="text-[11px] text-[#6E534F]">${Array.isArray(ord.items) ? ord.items.map((it) => `${Number(it.qty)}x ${escapeHtml(it.name || it.slug)}`).join(" · ") : ""}</p>
+              </div>
+            `
+          )
+          .join("")
+      : `<div class="rounded-lg bg-[#FAF5EF] border border-dashed border-border p-6 text-center text-xs font-ibm-plex-sans text-[#6E534F]">No orders linked to this account yet.</div>`;
+
+    appMain.innerHTML = `
+      <section class="bg-background py-10 md:py-14">
+        <div class="max-w-3xl mx-auto px-4 space-y-6">
+          <div class="bg-[#D7C6B4] border border-border rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <span class="text-[11px] font-ibm-plex-sans uppercase tracking-[0.2em] text-[#471D1F]">Signed In Member</span>
+              <h1 class="font-urbanist font-semibold text-2xl text-[#32191D]">@${escapeHtml(active.username || "Member")}</h1>
+              <p class="text-xs font-ibm-plex-sans text-[#6E534F]">${escapeHtml(active.email)}</p>
+            </div>
+            <div class="flex items-center gap-2.5">
+              <a href="/cart" data-link class="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-ibm-plex-sans font-semibold hover:bg-primary/90">View Cart</a>
+              <button type="button" id="accountPageSignOutBtn" class="px-4 py-2 rounded-lg border border-border bg-white text-xs font-ibm-plex-sans font-semibold text-red-700 hover:bg-red-50 cursor-pointer">Sign Out</button>
+            </div>
+          </div>
+
+          <div class="bg-[#D7C6B4] border border-border rounded-xl p-6 space-y-4">
+            <h2 class="font-urbanist font-semibold text-lg text-[#32191D]">Your Orders (${myOrders.length})</h2>
+            <div class="space-y-3">${ordersHtml}</div>
+          </div>
+        </div>
+      </section>
+    `;
+
+    const signOutBtn = document.getElementById("accountPageSignOutBtn");
+    if (signOutBtn) {
+      signOutBtn.addEventListener("click", customerSignOut);
+    }
   }
 
   // --- Wishlist Storage ---
@@ -1114,7 +1965,7 @@
       <a href="/products/${encodeURIComponent(product.slug)}" data-link class="product-card block group rounded-xl border border-[#B09D8F]/55">
         <div class="relative overflow-hidden bg-[#E4D5C5]">
           <div class="relative w-full aspect-[3/4] overflow-hidden product-image-container img-shimmer">
-            <img src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" loading="lazy" class="product-image absolute inset-0 w-full h-full object-cover">
+            <img src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" loading="lazy" class="product-image absolute inset-0 w-full h-full object-cover" ${getImageFrameAttrs(product.image)}>
           </div>
           <div class="absolute top-2.5 left-2.5 flex flex-wrap gap-1.5 max-w-[calc(100%-3rem)] font-ibm-plex-sans font-semibold" data-product-badges>
             ${newBadge}${discountBadge}
@@ -1235,7 +2086,7 @@
           (item) => `
             <a href="/products/${encodeURIComponent(item.slug)}" data-link class="group block rounded-xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-[0_12px_28px_rgba(30,14,17,0.3)] hover:-translate-y-1.5 transition-all duration-300">
               <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5] img-shimmer">
-                <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" ${getImageFrameAttrs(item.image)}>
               </div>
               <div class="p-2.5 sm:p-3.5 text-center bg-[#EEE2D4]">
                 <p class="text-[11px] sm:text-[13px] font-ibm-plex-sans font-medium text-[#32191D] truncate">${escapeHtml(item.name)}</p>
@@ -1263,60 +2114,18 @@
         ? `Bundle Savings: ${initialBundlePricing.discount.discountPercent}% OFF (${initialBundlePricing.discount.effectiveCode})`
         : "Complete 3-piece curated look";
 
-    const sparkleSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-4 h-4 sm:w-5 sm:h-5 text-[#D7C6B4] shrink-0" aria-hidden="true"><path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z"/></svg>`;
-    const offerRunwayGroupHtml = `
-      <div class="offer-marquee-group gap-8 sm:gap-12 pr-8 sm:pr-12">
-        <button type="button" data-copy-coupon="EYE10" class="group inline-flex items-center gap-3 sm:gap-4 cursor-pointer text-left">
-          ${sparkleSvg}
-          <span class="font-urbanist font-semibold text-[18px] sm:text-[22px] md:text-[26px] tracking-[-0.01em] text-[#EEE2D4]">
-            BUY ABOVE ₹499 <span class="font-editorial italic font-semibold text-[#D7C6B4] mx-1">Get Direct 10% OFF</span>
-          </span>
-          <span class="px-3 py-1 rounded-full bg-[#EEE2D4]/15 group-hover:bg-[#EEE2D4] text-[#EEE2D4] group-hover:text-[#32191D] border border-[#B09D8F]/55 text-xs font-mono font-bold tracking-widest transition-colors">
-            EYE10
-          </span>
-        </button>
-
-        <button type="button" data-copy-coupon="EYE15" class="group inline-flex items-center gap-3 sm:gap-4 cursor-pointer text-left">
-          ${sparkleSvg}
-          <span class="font-urbanist font-semibold text-[18px] sm:text-[22px] md:text-[26px] tracking-[-0.01em] text-[#EEE2D4]">
-            BUY ABOVE ₹799 <span class="font-editorial italic font-semibold text-[#D7C6B4] mx-1">Get Direct 15% OFF</span>
-          </span>
-          <span class="px-3 py-1 rounded-full bg-[#EEE2D4] group-hover:bg-[#D7C6B4] text-[#32191D] border border-[#B09D8F]/60 text-xs font-mono font-bold tracking-widest shadow-sm transition-colors">
-            EYE15
-          </span>
-        </button>
-
-        <a href="/products" data-link class="inline-flex items-center gap-3 hover:opacity-85 transition-opacity">
-          ${sparkleSvg}
-          <span class="font-urbanist font-medium text-[17px] sm:text-[21px] md:text-[24px] text-[#D7C6B4]">
-            FREE SHIPPING PAN-INDIA <span class="font-editorial italic text-[#EEE2D4] ml-1">Via India Post</span>
-          </span>
-        </a>
-      </div>
-    `;
-
     const heroHighlightProduct = getProductBySlug("star-promise-necklace") || products[0] || null;
     const ringsBannerImg = (getCategoryBySlug("rings") && getCategoryBySlug("rings").image) || "/assets/eyeconic-logo.jpg";
     const braceletsBannerImg = (getCategoryBySlug("bracelets") && getCategoryBySlug("bracelets").image) || "/assets/eyeconic-logo.jpg";
     const heroPrimaryCardHtml = heroHighlightProduct
       ? `<a href="/products/${encodeURIComponent(heroHighlightProduct.slug)}" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-xl aspect-[3/4] img-shimmer">
-           <img src="${escapeHtml(heroHighlightProduct.image)}" alt="${escapeHtml(heroHighlightProduct.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+           <img src="${escapeHtml(heroHighlightProduct.image)}" alt="${escapeHtml(heroHighlightProduct.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" ${getImageFrameAttrs(heroHighlightProduct.image)}>
          </a>`
       : `<a href="/products" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-xl aspect-[3/4] img-shimmer">
            <img src="${escapeHtml((getCategoryBySlug("necklace") && getCategoryBySlug("necklace").image) || "/assets/eyeconic-logo.jpg")}" alt="Eyeconic Jewellery" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
          </a>`;
 
     appMain.innerHTML = `
-      <!-- Big Flowing Marketing Offer Runway Marquee -->
-      <section class="offer-marquee-wrap relative overflow-hidden bg-gradient-to-r from-[#32191D] via-[#3F1A1D] to-[#32191D] border-b border-[#B09D8F]/35 py-4 sm:py-5 shadow-[0_10px_28px_rgba(30,14,17,0.28)]">
-        <div class="pointer-events-none absolute inset-y-0 left-0 w-12 sm:w-20 bg-gradient-to-r from-[#32191D] to-transparent z-10"></div>
-        <div class="pointer-events-none absolute inset-y-0 right-0 w-12 sm:w-20 bg-gradient-to-l from-[#32191D] to-transparent z-10"></div>
-        <div class="offer-marquee-track items-center whitespace-nowrap">
-          ${offerRunwayGroupHtml}
-          ${offerRunwayGroupHtml}
-        </div>
-      </section>
-
       <!-- Compact Editorial Hero Banner -->
       <section class="bg-gradient-to-br from-[#32191D] via-[#471D1F] to-[#2C1417] border-b border-[#B09D8F]/25 py-8 md:py-12">
         <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
@@ -1531,17 +2340,6 @@
       categoriesSwiper.destroy(true, true);
       categoriesSwiper = null;
     }
-
-    appMain.querySelectorAll("[data-copy-coupon]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const code = btn.dataset.copyCoupon;
-        saveAppliedCoupon(code);
-        try {
-          if (navigator.clipboard) await navigator.clipboard.writeText(code);
-        } catch {}
-        showToast(`Coupon ${code} saved — auto-applies when eligible in cart`);
-      });
-    });
 
     if (window.Swiper) {
       categoriesSwiper = new window.Swiper(".categories-carousel", {
@@ -1971,6 +2769,10 @@
 
   // --- Product Detail View ---
   function renderProductDetail(slug) {
+    if (pdpGallerySwiper) {
+      pdpGallerySwiper.destroy(true, true);
+      pdpGallerySwiper = null;
+    }
     const product = getProductBySlug(slug);
     if (!product) {
       renderNotFound();
@@ -1979,6 +2781,7 @@
 
     document.title = `${product.name} | Eyeconic`;
     const primaryCat = getCategoryBySlug(product.primaryCategory) || coreCategories[0] || { slug: product.primaryCategory, name: getCoreCategoryName(product.primaryCategory) };
+    const galleryImages = product.images && product.images.length ? product.images : [product.image];
 
     // Strictly highlight navbar from primaryCategory (no mens-accessories override)
     if (CORE_CATEGORY_SLUGS.has(product.primaryCategory)) {
@@ -2016,11 +2819,11 @@
             <!-- Left Image Gallery -->
             <div class="lg:col-span-7 flex flex-col-reverse sm:flex-row gap-4">
               <div class="flex sm:flex-col gap-3 shrink-0 overflow-x-auto sm:overflow-visible">
-                ${(product.images && product.images.length ? product.images : [product.image])
+                ${galleryImages
                   .map(
                     (imgUrl, idx) => `
-                      <button type="button" data-pdp-thumb="${escapeHtml(imgUrl)}" class="w-16 h-16 shrink-0 rounded border-2 ${idx === 0 ? "border-[#EEE2D4]" : "border-transparent hover:border-[#D7C6B4]/60"} overflow-hidden bg-[#E4D5C5] cursor-pointer transition-colors">
-                        <img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(product.name)} ${idx + 1}" class="w-full h-full object-cover">
+                      <button type="button" data-pdp-thumb="${idx}" class="w-16 h-16 shrink-0 rounded border-2 ${idx === 0 ? "border-[#EEE2D4]" : "border-transparent hover:border-[#D7C6B4]/60"} overflow-hidden bg-[#E4D5C5] cursor-pointer transition-colors">
+                        <img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(product.name)} ${idx + 1}" class="w-full h-full object-cover" ${getImageFrameAttrs(imgUrl)}>
                       </button>
                     `
                   )
@@ -2028,8 +2831,21 @@
               </div>
 
               <div class="relative flex-1 bg-[#E4D5C5] rounded-sm overflow-hidden aspect-square sm:aspect-[4/4.3] img-shimmer">
-                <img id="pdpMainImage" src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" class="w-full h-full object-cover">
-                <div class="absolute top-4 right-4 flex items-center gap-2">
+                <div id="pdpGallerySwiper" class="swiper w-full h-full touch-pan-y">
+                  <div class="swiper-wrapper h-full">
+                    ${galleryImages
+                      .map(
+                        (imgUrl, idx) => `
+                          <div class="swiper-slide w-full h-full overflow-hidden">
+                            <img ${idx === 0 ? 'id="pdpMainImage"' : ""} src="${escapeHtml(imgUrl)}" alt="${escapeHtml(product.name)} ${idx + 1}" class="w-full h-full object-cover select-none" ${getImageFrameAttrs(imgUrl)}>
+                          </div>
+                        `
+                      )
+                      .join("")}
+                  </div>
+                  ${galleryImages.length > 1 ? `<div id="pdpGalleryPagination" class="swiper-pagination !bottom-3 z-10"></div>` : ""}
+                </div>
+                <div class="absolute top-4 right-4 z-10 flex items-center gap-2">
                   <button type="button" id="pdpWishlistBtn" aria-label="Save to wishlist" class="w-10 h-10 rounded-full bg-surface shadow-md flex items-center justify-center text-foreground hover:text-red-600 cursor-pointer transition-colors">
                     <i class="${isWishlisted(product.slug) ? "fas text-red-600" : "far"} fa-heart text-base"></i>
                   </button>
@@ -2185,17 +3001,34 @@
       </section>
     `;
 
-    const mainImgEl = document.getElementById("pdpMainImage");
-    const thumbBtns = appMain.querySelectorAll("[data-pdp-thumb]");
-    thumbBtns.forEach((btn) => {
+    const thumbBtns = Array.from(appMain.querySelectorAll("[data-pdp-thumb]"));
+    const syncThumbBorder = (activeIdx) => {
+      thumbBtns.forEach((b, i) => {
+        b.classList.toggle("border-[#EEE2D4]", i === activeIdx);
+        b.classList.toggle("border-transparent", i !== activeIdx);
+      });
+    };
+
+    if (window.Swiper && galleryImages.length > 1) {
+      pdpGallerySwiper = new window.Swiper("#pdpGallerySwiper", {
+        slidesPerView: 1,
+        spaceBetween: 0,
+        resistanceRatio: 0.65,
+        pagination: { el: "#pdpGalleryPagination", clickable: true },
+        on: {
+          slideChange(sw) {
+            syncThumbBorder(sw.activeIndex);
+          }
+        }
+      });
+    }
+
+    thumbBtns.forEach((btn, idx) => {
       btn.addEventListener("click", () => {
-        mainImgEl.src = btn.dataset.pdpThumb;
-        thumbBtns.forEach((b) => {
-          b.classList.remove("border-[#EEE2D4]");
-          b.classList.add("border-transparent");
-        });
-        btn.classList.remove("border-transparent");
-        btn.classList.add("border-[#EEE2D4]");
+        if (pdpGallerySwiper) {
+          pdpGallerySwiper.slideTo(idx);
+        }
+        syncThumbBorder(idx);
       });
     });
 
@@ -2365,7 +3198,7 @@
         ({ product, qty }) => `
           <div class="flex gap-4 py-5 border-b border-border items-center" data-cart-item>
             <a href="/products/${encodeURIComponent(product.slug)}" data-link class="w-20 h-24 shrink-0 rounded overflow-hidden bg-[#E4D5C5]">
-              <img src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" class="w-full h-full object-cover">
+              <img src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" class="w-full h-full object-cover" ${getImageFrameAttrs(product.image)}>
             </a>
             <div class="flex-1 min-w-0">
               <a href="/products/${encodeURIComponent(product.slug)}" data-link class="font-ibm-plex-sans font-medium text-sm text-foreground hover:text-primary line-clamp-2" data-cart-item-name>${escapeHtml(product.name)}</a>
@@ -2448,29 +3281,69 @@
                 </div>
               </div>
 
-              <form id="checkoutForm" class="space-y-2.5 pt-2 border-t border-border">
-                <p class="text-xs font-ibm-plex-sans font-medium text-foreground">Express Checkout (Prepaid Online Payment)</p>
-                <input type="text" id="checkoutName" required maxlength="100" placeholder="Full Name" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                <input type="email" id="checkoutEmail" required maxlength="150" placeholder="Email Address" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                <input type="tel" id="checkoutPhone" required maxlength="20" placeholder="10-Digit Mobile Number (WhatsApp / Call)" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                <input type="text" id="checkoutStreet" required maxlength="250" placeholder="House / Flat No., Building, Street &amp; Area" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                <div class="grid grid-cols-2 gap-2">
-                  <input type="text" id="checkoutCity" required maxlength="80" placeholder="City" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                  <input type="text" id="checkoutState" required maxlength="80" placeholder="State" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                </div>
-                <input type="text" id="checkoutPincode" required maxlength="6" inputmode="numeric" pattern="[1-9][0-9]{5}" placeholder="6-Digit Indian PIN Code (e.g. 400001)" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
-                <div class="rounded-lg bg-[#EEE2D4] border border-border p-3 flex items-center justify-between gap-2 text-xs font-ibm-plex-sans">
-                  <div>
-                    <span class="font-semibold text-[#32191D] block">Razorpay Secure Checkout</span>
-                    <span class="text-[11px] text-[#6E534F]">UPI · GPay · PhonePe · Paytm · Cards · NetBanking</span>
-                  </div>
-                  <i class="fas fa-shield-alt text-[#471D1F] text-base"></i>
-                </div>
-                <p id="checkoutErrorBox" class="hidden text-[11px] font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2"></p>
-                <button type="submit" id="checkoutSubmitBtn" class="w-full h-11 rounded bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
-                  Pay Online • ₹${formatINR(discountInfo.finalTotal)}
-                </button>
-              </form>
+              ${(() => {
+                const customerSession = loadCustomerSession();
+                if (!customerSession) {
+                  const rawLocal = loadCustomerSessionRaw();
+                  if (rawLocal && rawLocal.refresh_token) {
+                    getValidCustomerSession().then((refreshed) => {
+                      if (refreshed && (window.location.pathname.replace(/\/+$/, "") || "/") === "/cart") {
+                        renderCart();
+                      }
+                    });
+                  }
+                  return `
+                    <form id="checkoutForm" class="space-y-3 pt-3 border-t border-border">
+                      <div class="rounded-lg bg-[#EEE2D4] border border-border p-4 space-y-3 text-center">
+                        <div class="w-9 h-9 mx-auto rounded-full bg-[#471D1F]/10 text-[#471D1F] flex items-center justify-center">
+                          <i class="fas fa-user-lock text-sm"></i>
+                        </div>
+                        <div>
+                          <p class="text-xs font-ibm-plex-sans font-semibold text-[#32191D]">Sign in required to place your order</p>
+                          <p class="text-[11px] font-ibm-plex-sans text-[#6E534F] mt-1">Your cart items and coupons stay saved. Sign in with Password or Email OTP to complete Razorpay payment.</p>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                          <a href="/login?next=%2Fcart" data-link class="inline-flex h-10 items-center justify-center rounded bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider transition-colors">
+                            Sign In to Checkout
+                          </a>
+                          <a href="/signup?next=%2Fcart" data-link class="inline-flex h-10 items-center justify-center rounded border border-border bg-white hover:bg-surface-hover text-[#32191D] text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider transition-colors">
+                            Create Account
+                          </a>
+                        </div>
+                      </div>
+                    </form>
+                  `;
+                }
+                return `
+                  <form id="checkoutForm" class="space-y-2.5 pt-2 border-t border-border">
+                    <div class="flex items-center justify-between gap-2 text-[11px] font-ibm-plex-sans bg-[#EEE2D4] border border-border rounded px-2.5 py-1.5">
+                      <span class="text-[#32191D] truncate">Signed in as <strong>@${escapeHtml(customerSession.username || "Member")}</strong></span>
+                      <button type="button" data-customer-logout class="text-[#471D1F] underline shrink-0 cursor-pointer">Switch Account</button>
+                    </div>
+                    <p class="text-xs font-ibm-plex-sans font-medium text-foreground">Express Checkout (Prepaid Online Payment)</p>
+                    <input type="text" id="checkoutName" required maxlength="100" value="${escapeHtml(customerSession.username || "")}" placeholder="Full Name" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                    <input type="email" id="checkoutEmail" required readonly maxlength="150" value="${escapeHtml(customerSession.email || "")}" placeholder="Email Address" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-[#6E534F] bg-[#EEE2D4]/80 border border-border rounded cursor-not-allowed">
+                    <input type="tel" id="checkoutPhone" required maxlength="20" placeholder="10-Digit Mobile Number (WhatsApp / Call)" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                    <input type="text" id="checkoutStreet" required maxlength="250" placeholder="House / Flat No., Building, Street &amp; Area" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                    <div class="grid grid-cols-2 gap-2">
+                      <input type="text" id="checkoutCity" required maxlength="80" placeholder="City" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                      <input type="text" id="checkoutState" required maxlength="80" placeholder="State" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                    </div>
+                    <input type="text" id="checkoutPincode" required maxlength="6" inputmode="numeric" pattern="[1-9][0-9]{5}" placeholder="6-Digit Indian PIN Code (e.g. 400001)" class="w-full px-3 py-2 text-xs font-ibm-plex-sans text-foreground bg-input-bg border border-border rounded focus:outline-none focus:border-primary">
+                    <div class="rounded-lg bg-[#EEE2D4] border border-border p-3 flex items-center justify-between gap-2 text-xs font-ibm-plex-sans">
+                      <div>
+                        <span class="font-semibold text-[#32191D] block">Razorpay Secure Checkout</span>
+                        <span class="text-[11px] text-[#6E534F]">UPI · GPay · PhonePe · Paytm · Cards · NetBanking</span>
+                      </div>
+                      <i class="fas fa-shield-alt text-[#471D1F] text-base"></i>
+                    </div>
+                    <p id="checkoutErrorBox" class="hidden text-[11px] font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2"></p>
+                    <button type="submit" id="checkoutSubmitBtn" class="w-full h-11 rounded bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
+                      Pay Online • ₹${formatINR(discountInfo.finalTotal)}
+                    </button>
+                  </form>
+                `;
+              })()}
             </div>
           </div>
 
@@ -2565,75 +3438,93 @@
       });
     });
 
-    document.getElementById("checkoutForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const submitBtn = document.getElementById("checkoutSubmitBtn");
-      const errorBox = document.getElementById("checkoutErrorBox");
-      if (errorBox) errorBox.classList.add("hidden");
+    const checkoutForm = document.getElementById("checkoutForm");
+    if (checkoutForm && document.getElementById("checkoutSubmitBtn")) {
+      checkoutForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const submitBtn = document.getElementById("checkoutSubmitBtn");
+        const errorBox = document.getElementById("checkoutErrorBox");
+        if (errorBox) errorBox.classList.add("hidden");
 
-      const showCheckoutError = (msg) => {
+        const showCheckoutError = (msg) => {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = `Pay Online • ₹${formatINR(discountInfo.finalTotal)}`;
+          }
+          if (errorBox) {
+            errorBox.textContent = msg;
+            errorBox.classList.remove("hidden");
+          }
+        };
+
+        const activeCustomerSession = await getValidCustomerSession();
+        if (!activeCustomerSession) {
+          showToast("Please sign in to place an order.");
+          navigateTo("/login?next=%2Fcart");
+          return;
+        }
+
+        const email = document.getElementById("checkoutEmail").value.trim();
+        const phone = document.getElementById("checkoutPhone").value.trim();
+        const name = document.getElementById("checkoutName").value.trim();
+        const street = document.getElementById("checkoutStreet").value.trim();
+        const city = document.getElementById("checkoutCity").value.trim();
+        const state = document.getElementById("checkoutState").value.trim();
+        const pincode = document.getElementById("checkoutPincode").value.trim();
+        const requestItems = cart.map(({ product, qty }) => ({
+          slug: product.slug,
+          qty
+        }));
+
+        const digits = phone.replace(/\D/g, "");
+        if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || digits.length < 10) {
+          showCheckoutError("Please enter a valid name, email, and 10-digit mobile number.");
+          return;
+        }
+        if (street.length < 5 || city.length < 2 || state.length < 2 || !/^[1-9][0-9]{5}$/.test(pincode)) {
+          showCheckoutError("Please enter a complete street address, city, state, and valid 6-digit PIN code.");
+          return;
+        }
+
+        if (!window.Razorpay) {
+          showCheckoutError("Razorpay checkout failed to load. Please refresh the page and try again.");
+          return;
+        }
+
         if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.textContent = `Pay Online • ₹${formatINR(discountInfo.finalTotal)}`;
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Opening Razorpay...";
         }
-        if (errorBox) {
-          errorBox.textContent = msg;
-          errorBox.classList.remove("hidden");
+
+        let rzpOrder;
+        try {
+          const createRes = await fetch("/.netlify/functions/razorpay-create-order", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${activeCustomerSession.access_token}`
+            },
+            body: JSON.stringify({
+              items: requestItems,
+              couponCode: manualCoupon,
+              customer: { name, email, phone, street, city, state, pincode }
+            })
+          });
+          const createData = await createRes.json().catch(() => ({}));
+          if (createRes.status === 401) {
+            saveCustomerSession(null);
+            showToast("Session expired — please sign in to checkout.");
+            navigateTo("/login?next=%2Fcart");
+            return;
+          }
+          if (!createRes.ok || !createData.razorpayOrderId || !createData.keyId || !createData.orderToken) {
+            throw new Error(createData.error || `Could not start payment (${createRes.status})`);
+          }
+          rzpOrder = createData;
+        } catch (err) {
+          showCheckoutError(err.message || "Could not initialize Razorpay checkout.");
+          return;
         }
-      };
-
-      const email = document.getElementById("checkoutEmail").value.trim();
-      const phone = document.getElementById("checkoutPhone").value.trim();
-      const name = document.getElementById("checkoutName").value.trim();
-      const street = document.getElementById("checkoutStreet").value.trim();
-      const city = document.getElementById("checkoutCity").value.trim();
-      const state = document.getElementById("checkoutState").value.trim();
-      const pincode = document.getElementById("checkoutPincode").value.trim();
-      const requestItems = cart.map(({ product, qty }) => ({
-        slug: product.slug,
-        qty
-      }));
-
-      const digits = phone.replace(/\D/g, "");
-      if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || digits.length < 10) {
-        showCheckoutError("Please enter a valid name, email, and 10-digit mobile number.");
-        return;
-      }
-      if (street.length < 5 || city.length < 2 || state.length < 2 || !/^[1-9][0-9]{5}$/.test(pincode)) {
-        showCheckoutError("Please enter a complete street address, city, state, and valid 6-digit PIN code.");
-        return;
-      }
-
-      if (!window.Razorpay) {
-        showCheckoutError("Razorpay checkout failed to load. Please refresh the page and try again.");
-        return;
-      }
-
-      if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = "Opening Razorpay...";
-      }
-
-      let rzpOrder;
-      try {
-        const createRes = await fetch("/.netlify/functions/razorpay-create-order", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            items: requestItems,
-            couponCode: manualCoupon,
-            customer: { name, email, phone, street, city, state, pincode }
-          })
-        });
-        const createData = await createRes.json().catch(() => ({}));
-        if (!createRes.ok || !createData.razorpayOrderId || !createData.keyId || !createData.orderToken) {
-          throw new Error(createData.error || `Could not start payment (${createRes.status})`);
-        }
-        rzpOrder = createData;
-      } catch (err) {
-        showCheckoutError(err.message || "Could not initialize Razorpay checkout.");
-        return;
-      }
 
       const serverOrderId = rzpOrder.orderId || "";
       const rzp = new window.Razorpay({
@@ -2709,9 +3600,14 @@
                     <p><span class="text-subtle">Dispatch:</span> Within 2–3 working days via India Post</p>
                     ${verifyData.emailSent ? `<p class="text-green-700 font-medium"><i class="fas fa-envelope-open-text mr-1"></i> Store notification sent</p>` : ""}
                   </div>
-                  <a href="/" data-link class="inline-flex items-center justify-center px-6 py-2.5 rounded-[7px] bg-primary text-primary-foreground text-xs font-ibm-plex-sans font-semibold hover:bg-primary/90">
-                    Continue Shopping
-                  </a>
+                  <div class="flex flex-wrap justify-center gap-3">
+                    <a href="/" data-link class="inline-flex items-center justify-center px-6 py-2.5 rounded-[7px] bg-primary text-primary-foreground text-xs font-ibm-plex-sans font-semibold hover:bg-primary/90">
+                      Continue Shopping
+                    </a>
+                    <a href="/account" data-link class="inline-flex items-center justify-center px-6 py-2.5 rounded-[7px] border border-border bg-white text-[#32191D] text-xs font-ibm-plex-sans font-semibold hover:bg-surface-hover">
+                      View My Orders
+                    </a>
+                  </div>
                 </div>
               </section>
             `;
@@ -2729,7 +3625,8 @@
       });
 
       rzp.open();
-    });
+      });
+    }
   }
 
   // --- Policy Views ---
@@ -2813,10 +3710,47 @@
     `;
   }
 
+  let cachedPublicConfig = null;
+  async function getPublicConfig() {
+    if (cachedPublicConfig) return cachedPublicConfig;
+    try {
+      const res = await fetch("/.netlify/functions/public-config", { method: "GET" });
+      const data = await res.json().catch(() => ({}));
+      cachedPublicConfig = {
+        turnstileSiteKey: typeof data.turnstileSiteKey === "string" ? data.turnstileSiteKey.trim() : ""
+      };
+    } catch {
+      cachedPublicConfig = { turnstileSiteKey: "" };
+    }
+    return cachedPublicConfig;
+  }
+
+  let turnstileScriptPromise = null;
+  function ensureTurnstileScript() {
+    if (window.turnstile && typeof window.turnstile.render === "function") {
+      return Promise.resolve(window.turnstile);
+    }
+    if (turnstileScriptPromise) return turnstileScriptPromise;
+    turnstileScriptPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      script.defer = true;
+      script.onload = () => resolve(window.turnstile || null);
+      script.onerror = () => reject(new Error("Verification widget failed to load"));
+      document.head.appendChild(script);
+    });
+    return turnstileScriptPromise;
+  }
+
   // --- Shared Raise Query Ticket Form Component ---
   function renderTicketFormHtml(prefix = "contact") {
     return `
       <form id="${prefix}SupportForm" class="space-y-3.5">
+        <div class="hidden" aria-hidden="true">
+          <label for="${prefix}Website">Website</label>
+          <input type="text" id="${prefix}Website" name="website" tabindex="-1" autocomplete="off">
+        </div>
         <div>
           <label for="${prefix}Name" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Full Name</label>
           <input type="text" id="${prefix}Name" required maxlength="100" placeholder="Your name" class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary">
@@ -2847,6 +3781,7 @@
           <label for="${prefix}Message" class="block text-xs font-ibm-plex-sans font-medium text-[#32191D] mb-1">Message</label>
           <textarea id="${prefix}Message" required rows="4" maxlength="1500" placeholder="Share your question or parcel details (for damage claims, mention unboxing video link)..." class="w-full px-3.5 py-2.5 text-sm font-ibm-plex-sans text-[#32191D] bg-[#FAF5EF] border border-border rounded-lg focus:outline-none focus:border-primary"></textarea>
         </div>
+        <div id="${prefix}TurnstileBox" class="hidden pt-1"></div>
         <div id="${prefix}FeedbackBox" class="hidden rounded-lg p-3 text-xs font-ibm-plex-sans"></div>
         <button type="submit" id="${prefix}SubmitBtn" class="w-full h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold uppercase tracking-wider cursor-pointer transition-colors">
           Submit Support Ticket
@@ -2858,6 +3793,35 @@
   function bindTicketForm(prefix = "contact") {
     const form = document.getElementById(`${prefix}SupportForm`);
     if (!form) return;
+
+    let turnstileEnabled = false;
+    let turnstileWidgetId = null;
+    let turnstileToken = "";
+
+    getPublicConfig().then(async (cfg) => {
+      if (!cfg.turnstileSiteKey) return;
+      const tsBox = document.getElementById(`${prefix}TurnstileBox`);
+      if (!tsBox) return;
+      try {
+        const ts = await ensureTurnstileScript();
+        if (!ts || typeof ts.render !== "function") return;
+        tsBox.classList.remove("hidden");
+        turnstileEnabled = true;
+        turnstileWidgetId = ts.render(tsBox, {
+          sitekey: cfg.turnstileSiteKey,
+          callback: (tok) => {
+            turnstileToken = tok || "";
+          },
+          "expired-callback": () => {
+            turnstileToken = "";
+          },
+          "error-callback": () => {
+            turnstileToken = "";
+          }
+        });
+      } catch {}
+    });
+
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const btn = document.getElementById(`${prefix}SubmitBtn`);
@@ -2867,6 +3831,10 @@
       btn.textContent = "Submitting...";
 
       try {
+        if (turnstileEnabled && !turnstileToken) {
+          throw new Error("Please complete the human verification check.");
+        }
+        const websiteEl = document.getElementById(`${prefix}Website`);
         const res = await fetch("/.netlify/functions/contact-submit", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2876,7 +3844,9 @@
             orderId: document.getElementById(`${prefix}OrderId`).value.trim(),
             category: document.getElementById(`${prefix}Category`).value,
             subject: document.getElementById(`${prefix}Subject`).value.trim(),
-            message: document.getElementById(`${prefix}Message`).value.trim()
+            message: document.getElementById(`${prefix}Message`).value.trim(),
+            website: websiteEl ? websiteEl.value.trim() : "",
+            turnstileToken: turnstileToken || undefined
           })
         });
         const data = await res.json().catch(() => ({}));
@@ -2887,10 +3857,18 @@
         box.innerHTML = `Ticket created! Reference ID: <strong class="font-mono">${escapeHtml(data.ticketId)}</strong>. Our team has received your query and will reply to your email shortly.`;
         box.classList.remove("hidden");
         e.target.reset();
+        turnstileToken = "";
+        if (turnstileEnabled && turnstileWidgetId !== null && window.turnstile) {
+          window.turnstile.reset(turnstileWidgetId);
+        }
       } catch (err) {
         box.className = "rounded-lg p-3 text-xs font-ibm-plex-sans bg-red-50 text-red-700 border border-red-200";
         box.textContent = err.message;
         box.classList.remove("hidden");
+        turnstileToken = "";
+        if (turnstileEnabled && turnstileWidgetId !== null && window.turnstile) {
+          window.turnstile.reset(turnstileWidgetId);
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = "Submit Support Ticket";
@@ -3037,7 +4015,10 @@
     document.title = "Admin Console | Eyeconic";
     setActiveNav("");
 
-    const session = loadAdminSession();
+    let session = loadAdminSession();
+    if (!session) {
+      session = await refreshAdminSession();
+    }
     if (!session) {
       const requestedTab = searchParams.get("tab") === "ticket" ? "ticket" : "login";
       renderAdminUnauthenticated(requestedTab);
@@ -3227,7 +4208,9 @@
                       return `
                         <div class="rounded-xl bg-[#EEE2D4] border border-border p-4 flex flex-col gap-3 ${p.isActive ? "" : "opacity-75"}" data-inv-card="${escapeHtml(p.id)}">
                           <div class="flex gap-3">
-                            <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" class="w-20 h-24 rounded-lg object-cover bg-[#E4D5C5] border border-border shrink-0">
+                            <div class="w-20 h-24 rounded-lg overflow-hidden bg-[#E4D5C5] border border-border shrink-0">
+                              <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" class="w-full h-full object-cover" ${getImageFrameAttrs(p.image)}>
+                            </div>
                             <div class="min-w-0 flex-1 space-y-1">
                               <div class="flex items-start justify-between gap-2">
                                 <h3 class="font-semibold text-sm text-[#32191D] line-clamp-2 leading-snug">${escapeHtml(p.name)}</h3>
@@ -3357,6 +4340,7 @@
       const selectedThemes = new Set(isEdit ? product.themes || [] : ["Everyday"]);
       const selectedExtras = new Set(isEdit ? product.extraCategories || [] : []);
       const pendingDeleteUrls = [];
+      const sessionUploadedUrls = [];
 
       host.innerHTML = `
         <div id="productModalBackdrop" class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 overflow-y-auto">
@@ -3468,8 +4452,8 @@
               <div class="rounded-xl bg-[#FAF5EF] border border-border p-3.5 space-y-3">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p class="font-semibold text-[#32191D]">Product Images (Cover = First Image)</p>
-                    <p class="text-[11px] text-[#6E534F]">Upload JPG, PNG, or WebP (&le; 2 MB each) to Supabase Storage, or paste an HTTPS URL.</p>
+                    <p class="font-semibold text-[#32191D]">Product Images (Exact Website Sequence · #1 = Cover &amp; First Slide)</p>
+                    <p class="text-[11px] text-[#6E534F]">Upload JPG, PNG, or WebP (&le; 2 MB each). After upload, drag or use arrows to reorder, and click Edit to adjust zoom/framing anytime.</p>
                   </div>
                   <label class="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold cursor-pointer">
                     <i class="fas fa-upload mr-1"></i> Upload Images
@@ -3478,12 +4462,13 @@
                 </div>
 
                 <div class="flex gap-2">
-                  <input type="url" id="prodImageUrlAddInput" placeholder="https://... (optional direct image URL)" class="flex-1 px-3 py-1.5 rounded bg-white border border-border text-xs text-[#32191D]">
+                  <input type="url" id="prodImageUrlAddInput" placeholder="https://inolzqwmaewoqmocyynt.supabase.co/... or /assets/..." class="flex-1 px-3 py-1.5 rounded bg-white border border-border text-xs text-[#32191D]">
                   <button type="button" id="prodImageUrlAddBtn" class="px-3 py-1.5 rounded bg-[#D7C6B4] border border-border font-semibold hover:bg-surface-hover cursor-pointer">Add URL</button>
                 </div>
+                <p class="text-[11px] text-[#471D1F]">Allowed URLs: uploaded Supabase images, <code>cdn.xpress.site</code>, or local <code>/assets/...</code> paths.</p>
 
                 <p id="prodImageUploadStatus" class="hidden text-[11px] text-[#471D1F] font-medium"></p>
-                <div id="prodImagePreviews" class="grid grid-cols-3 sm:grid-cols-4 gap-2.5"></div>
+                <div id="prodImagePreviews" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5"></div>
               </div>
 
               <p id="prodModalError" class="hidden text-xs text-red-700 bg-red-50 border border-red-200 rounded p-2.5"></p>
@@ -3541,6 +4526,152 @@
       });
       renderModalPills();
 
+      function openImageFrameModal(imageUrl) {
+        return new Promise((resolve) => {
+          const FRAME = 320;
+          const initial = parseImageFrame(imageUrl);
+          const overlay = document.createElement("div");
+          overlay.id = "imageFrameOverlay";
+          overlay.className = "fixed inset-0 bg-black/75 z-[60] flex items-center justify-center p-4";
+          overlay.innerHTML = `
+            <div class="bg-[#EEE2D4] border border-border rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+              <div class="flex items-center justify-between px-5 py-3.5 bg-[#D7C6B4] border-b border-border">
+                <h3 class="font-urbanist font-semibold text-base text-[#32191D]">Edit Image Frame &amp; Zoom</h3>
+                <button type="button" id="frameCancelTopBtn" class="p-1 text-[#471D1F] hover:text-[#32191D] cursor-pointer">
+                  <i class="fas fa-times"></i>
+                </button>
+              </div>
+              <div class="p-5 space-y-4">
+                <p class="text-[11px] font-ibm-plex-sans text-[#6E534F] text-center">Drag inside the frame to reposition or adjust zoom. Original photo stays intact so you can zoom out or reset anytime.</p>
+                <div class="flex justify-center">
+                  <div id="frameViewportBox" class="relative w-[320px] h-[320px] overflow-hidden rounded border-2 border-[#471D1F] bg-[#1C1012] cursor-grab active:cursor-grabbing select-none touch-none shadow-inner">
+                    <img id="framePreviewImg" src="${escapeHtml(initial.baseUrl)}" alt="Frame preview" class="w-full h-full object-cover pointer-events-none select-none">
+                    <div class="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+                      <div class="border-r border-b border-white/25"></div>
+                      <div class="border-r border-b border-white/25"></div>
+                      <div class="border-b border-white/25"></div>
+                      <div class="border-r border-b border-white/25"></div>
+                      <div class="border-r border-b border-white/25"></div>
+                      <div class="border-b border-white/25"></div>
+                      <div class="border-r border-white/25"></div>
+                      <div class="border-r border-white/25"></div>
+                      <div></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 text-xs font-ibm-plex-sans text-[#32191D]">
+                  <button type="button" id="frameZoomOutBtn" aria-label="Zoom out" class="w-7 h-7 rounded border border-border bg-white font-bold hover:bg-surface-hover cursor-pointer">−</button>
+                  <input type="range" id="frameZoomSlider" min="1" max="3" step="0.05" value="${initial.zoom}" class="flex-1 accent-[#471D1F] cursor-pointer">
+                  <button type="button" id="frameZoomInBtn" aria-label="Zoom in" class="w-7 h-7 rounded border border-border bg-white font-bold hover:bg-surface-hover cursor-pointer">+</button>
+                  <span id="frameZoomVal" class="font-mono text-[11px] w-11 text-right">${initial.zoom.toFixed(2)}x</span>
+                </div>
+                <div class="flex items-center justify-between text-[11px] font-ibm-plex-sans text-[#6E534F]">
+                  <span id="frameFocusLabel" class="font-mono">Focus: ${initial.posX.toFixed(0)}%, ${initial.posY.toFixed(0)}%</span>
+                  <button type="button" id="frameResetBtn" class="px-2.5 py-1 rounded border border-border bg-white text-[11px] font-semibold text-[#32191D] hover:bg-surface-hover cursor-pointer">Reset Frame</button>
+                </div>
+                <p id="frameModalErr" class="hidden text-xs font-ibm-plex-sans text-red-700 bg-red-50 border border-red-200 rounded p-2"></p>
+                <div class="flex items-center justify-end gap-2.5 pt-2 border-t border-border">
+                  <button type="button" id="frameCancelBtn" class="px-4 py-2 rounded-lg border border-border bg-white text-xs font-ibm-plex-sans font-semibold text-[#32191D] cursor-pointer">Cancel</button>
+                  <button type="button" id="frameApplyBtn" class="px-4 py-2 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-ibm-plex-sans font-semibold cursor-pointer">Save Frame</button>
+                </div>
+              </div>
+            </div>
+          `;
+          document.body.appendChild(overlay);
+
+          const imgEl = document.getElementById("framePreviewImg");
+          const viewportBox = document.getElementById("frameViewportBox");
+          const zoomSlider = document.getElementById("frameZoomSlider");
+          const zoomValEl = document.getElementById("frameZoomVal");
+          const focusLabelEl = document.getElementById("frameFocusLabel");
+          const errEl = document.getElementById("frameModalErr");
+          const applyBtn = document.getElementById("frameApplyBtn");
+
+          let zoom = initial.zoom;
+          let posX = initial.posX;
+          let posY = initial.posY;
+          let dragging = false;
+          let dragStartX = 0;
+          let dragStartY = 0;
+          let startPosX = posX;
+          let startPosY = posY;
+
+          const finish = (nextUrl) => {
+            overlay.remove();
+            resolve(nextUrl);
+          };
+
+          const renderFrameState = () => {
+            zoom = Math.min(3, Math.max(1, Number(zoom) || 1));
+            posX = Math.min(100, Math.max(0, Number(posX)));
+            posY = Math.min(100, Math.max(0, Number(posY)));
+            zoomSlider.value = zoom.toFixed(2);
+            zoomValEl.textContent = `${zoom.toFixed(2)}x`;
+            focusLabelEl.textContent = `Focus: ${posX.toFixed(0)}%, ${posY.toFixed(0)}%`;
+            imgEl.style.objectPosition = `${posX}% ${posY}%`;
+            imgEl.style.transformOrigin = `${posX}% ${posY}%`;
+            imgEl.style.transform = `scale(${zoom})`;
+          };
+
+          imgEl.onerror = () => {
+            errEl.textContent = "Unable to preview this image.";
+            errEl.classList.remove("hidden");
+            applyBtn.disabled = true;
+          };
+          renderFrameState();
+
+          zoomSlider.addEventListener("input", () => {
+            zoom = Number(zoomSlider.value) || 1;
+            renderFrameState();
+          });
+          document.getElementById("frameZoomOutBtn").addEventListener("click", () => {
+            zoom = Math.max(1, zoom - 0.15);
+            renderFrameState();
+          });
+          document.getElementById("frameZoomInBtn").addEventListener("click", () => {
+            zoom = Math.min(3, zoom + 0.15);
+            renderFrameState();
+          });
+
+          viewportBox.addEventListener("pointerdown", (e) => {
+            dragging = true;
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+            startPosX = posX;
+            startPosY = posY;
+            try {
+              viewportBox.setPointerCapture(e.pointerId);
+            } catch {}
+          });
+          viewportBox.addEventListener("pointermove", (e) => {
+            if (!dragging) return;
+            const sensitivity = (100 / FRAME) / Math.max(0.7, zoom * 0.85);
+            posX = startPosX - (e.clientX - dragStartX) * sensitivity;
+            posY = startPosY - (e.clientY - dragStartY) * sensitivity;
+            renderFrameState();
+          });
+          const endDrag = () => {
+            dragging = false;
+          };
+          viewportBox.addEventListener("pointerup", endDrag);
+          viewportBox.addEventListener("pointercancel", endDrag);
+
+          document.getElementById("frameResetBtn").addEventListener("click", () => {
+            zoom = 1;
+            posX = 50;
+            posY = 50;
+            renderFrameState();
+          });
+          document.getElementById("frameCancelTopBtn").addEventListener("click", () => finish(null));
+          document.getElementById("frameCancelBtn").addEventListener("click", () => finish(null));
+          applyBtn.addEventListener("click", () => {
+            finish(formatFramedImageUrl(initial.baseUrl, { zoom, posX, posY }));
+          });
+        });
+      }
+
+      let dragSourceIdx = null;
+
       function renderImagePreviews() {
         const previewHost = document.getElementById("prodImagePreviews");
         if (!previewHost) return;
@@ -3549,19 +4680,91 @@
           return;
         }
         previewHost.innerHTML = modalImages
-          .map(
-            (url, idx) => `
-              <div class="relative rounded-lg overflow-hidden border ${idx === 0 ? "border-primary ring-2 ring-primary/40" : "border-border"} bg-white">
-                <img src="${escapeHtml(url)}" alt="Preview ${idx + 1}" class="w-full h-24 object-cover">
-                ${idx === 0 ? `<span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-primary text-primary-foreground text-[9px] font-bold uppercase">Cover</span>` : ""}
-                <div class="flex items-center justify-between gap-1 p-1 bg-[#EEE2D4] border-t border-border">
-                  ${idx !== 0 ? `<button type="button" data-img-cover="${idx}" class="text-[10px] font-semibold text-primary hover:underline cursor-pointer">Set Cover</button>` : `<span class="text-[10px] text-[#6E534F]">Primary</span>`}
-                  <button type="button" data-img-remove="${idx}" class="text-[10px] font-semibold text-red-700 hover:underline cursor-pointer">Remove</button>
+          .map((url, idx) => {
+            const frameMeta = parseImageFrame(url);
+            return `
+              <div data-img-tile="${idx}" draggable="true" class="relative rounded-lg overflow-hidden border ${idx === 0 ? "border-primary ring-2 ring-primary/40" : "border-border"} bg-white flex flex-col">
+                <div class="relative w-full h-24 overflow-hidden bg-[#E4D5C5]">
+                  <img src="${escapeHtml(url)}" alt="Preview ${idx + 1}" class="w-full h-full object-cover pointer-events-none" ${getImageFrameAttrs(url)}>
+                  <span class="absolute top-1 left-1 px-1.5 py-0.5 rounded ${idx === 0 ? "bg-primary text-primary-foreground" : "bg-[#32191D]/80 text-[#EEE2D4]"} text-[9px] font-bold uppercase shadow-sm">
+                    #${idx + 1}${idx === 0 ? " · Cover" : ""}
+                  </span>
+                  ${frameMeta.hasCustomFrame ? `<span class="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-[#EEE2D4]/95 text-[#32191D] border border-border text-[9px] font-mono font-bold shadow-sm">${frameMeta.zoom.toFixed(1)}x</span>` : ""}
+                </div>
+                <div class="flex flex-col gap-1.5 px-2 py-1.5 bg-[#EEE2D4] border-t border-border">
+                  <div class="flex items-center justify-between gap-1">
+                    <div class="flex items-center gap-1">
+                      <button type="button" data-img-move="${idx}:-1" ${idx === 0 ? "disabled" : ""} title="Move left" aria-label="Move image ${idx + 1} earlier" class="w-6 h-5 rounded border border-border bg-white text-[11px] font-bold text-[#32191D] hover:bg-surface-hover disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center">‹</button>
+                      <button type="button" data-img-move="${idx}:1" ${idx === modalImages.length - 1 ? "disabled" : ""} title="Move right" aria-label="Move image ${idx + 1} later" class="w-6 h-5 rounded border border-border bg-white text-[11px] font-bold text-[#32191D] hover:bg-surface-hover disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center">›</button>
+                    </div>
+                    ${idx !== 0 ? `<button type="button" data-img-cover="${idx}" title="Move to #1 Cover" class="text-[10px] font-semibold text-primary hover:underline cursor-pointer">Set Cover</button>` : `<span class="text-[10px] font-medium text-[#6E534F]">Primary</span>`}
+                  </div>
+                  <div class="flex items-center justify-between gap-2 pt-1 border-t border-border/60">
+                    <button type="button" data-img-edit="${idx}" class="text-[11px] font-semibold text-[#471D1F] hover:underline cursor-pointer">Edit</button>
+                    <button type="button" data-img-remove="${idx}" class="text-[11px] font-semibold text-red-700 hover:underline cursor-pointer">Remove</button>
+                  </div>
                 </div>
               </div>
-            `
-          )
+            `;
+          })
           .join("");
+
+        previewHost.querySelectorAll("[data-img-tile]").forEach((tile) => {
+          tile.addEventListener("dragstart", (e) => {
+            dragSourceIdx = Number(tile.dataset.imgTile);
+            tile.classList.add("opacity-50");
+            if (e.dataTransfer) {
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", String(dragSourceIdx));
+            }
+          });
+          tile.addEventListener("dragend", () => {
+            tile.classList.remove("opacity-50");
+            dragSourceIdx = null;
+          });
+          tile.addEventListener("dragover", (e) => {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+          });
+          tile.addEventListener("drop", (e) => {
+            e.preventDefault();
+            const targetIdx = Number(tile.dataset.imgTile);
+            if (
+              Number.isInteger(dragSourceIdx) &&
+              Number.isInteger(targetIdx) &&
+              dragSourceIdx !== targetIdx &&
+              dragSourceIdx >= 0 &&
+              dragSourceIdx < modalImages.length &&
+              targetIdx >= 0 &&
+              targetIdx < modalImages.length
+            ) {
+              const [moved] = modalImages.splice(dragSourceIdx, 1);
+              modalImages.splice(targetIdx, 0, moved);
+              dragSourceIdx = null;
+              renderImagePreviews();
+            }
+          });
+        });
+
+        previewHost.querySelectorAll("[data-img-move]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const [idxStr, deltaStr] = String(btn.dataset.imgMove || "").split(":");
+            const idx = Number(idxStr);
+            const targetIdx = idx + Number(deltaStr);
+            if (
+              Number.isInteger(idx) &&
+              Number.isInteger(targetIdx) &&
+              idx >= 0 &&
+              idx < modalImages.length &&
+              targetIdx >= 0 &&
+              targetIdx < modalImages.length
+            ) {
+              const [moved] = modalImages.splice(idx, 1);
+              modalImages.splice(targetIdx, 0, moved);
+              renderImagePreviews();
+            }
+          });
+        });
 
         previewHost.querySelectorAll("[data-img-cover]").forEach((btn) => {
           btn.addEventListener("click", () => {
@@ -3570,6 +4773,23 @@
               const [chosen] = modalImages.splice(idx, 1);
               modalImages.unshift(chosen);
               renderImagePreviews();
+            }
+          });
+        });
+
+        previewHost.querySelectorAll("[data-img-edit]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const idx = Number(btn.dataset.imgEdit);
+            const currentUrl = modalImages[idx];
+            if (!currentUrl) return;
+            const updatedUrl = await openImageFrameModal(currentUrl);
+            if (!updatedUrl) return;
+            modalImages[idx] = updatedUrl;
+            renderImagePreviews();
+            const statusEl = document.getElementById("prodImageUploadStatus");
+            if (statusEl) {
+              statusEl.textContent = `Updated framing for image #${idx + 1}. Click Save to apply to website.`;
+              statusEl.classList.remove("hidden");
             }
           });
         });
@@ -3602,9 +4822,10 @@
               slugInput.value.trim() || nameInput.value.trim() || "product"
             );
             modalImages.push(url);
+            sessionUploadedUrls.push(url);
           }
           renderImagePreviews();
-          statusEl.textContent = `Uploaded ${files.length} image(s) successfully.`;
+          statusEl.textContent = `Uploaded ${files.length} image(s). Reorder arrows or click Edit on any image to zoom/reframe.`;
         } catch (err) {
           statusEl.textContent = err.message;
         } finally {
@@ -3617,8 +4838,8 @@
         const val = urlInput.value.trim();
         if (!val) return;
         const safe = sanitizeImageUrl(val);
-        if (safe === "/assets/eyeconic-logo.jpg" && !val.startsWith("/assets/eyeconic-logo.jpg")) {
-          showToast("Please enter a valid https:// image URL.");
+        if (!isCspAllowedImageUrl(val) || (safe === "/assets/eyeconic-logo.jpg" && !val.startsWith("/assets/eyeconic-logo.jpg"))) {
+          showToast("Only Supabase Storage (inolzqwmaewoqmocyynt.supabase.co), cdn.xpress.site, or /assets/... image URLs are allowed by site CSP.");
           return;
         }
         modalImages.push(safe);
@@ -3626,12 +4847,18 @@
         renderImagePreviews();
       });
 
-      function closeModal() {
+      async function closeModal(discardUploads = true) {
         host.innerHTML = "";
+        if (discardUploads && sessionUploadedUrls.length > 0) {
+          const uniqueOrphans = Array.from(new Set(sessionUploadedUrls));
+          for (const orphanUrl of uniqueOrphans) {
+            await supabaseAdminDeleteStorageImage(session.access_token, orphanUrl);
+          }
+        }
       }
 
-      document.getElementById("closeProductModalBtn").addEventListener("click", closeModal);
-      document.getElementById("cancelProductModalBtn").addEventListener("click", closeModal);
+      document.getElementById("closeProductModalBtn").addEventListener("click", () => closeModal(true));
+      document.getElementById("cancelProductModalBtn").addEventListener("click", () => closeModal(true));
 
       document.getElementById("productCrudForm").addEventListener("submit", async (e) => {
         e.preventDefault();
@@ -3694,7 +4921,7 @@
           } else {
             adminState.products = await supabaseAdminFetchProducts(session.access_token);
           }
-          closeModal();
+          closeModal(false);
           renderInventoryTab();
           fetchLiveCatalog(true).catch(() => {});
           showToast(isEdit ? `Updated "${name}"` : `Created "${name}"`);
@@ -4166,7 +5393,7 @@
               }
               updateOpenTicketBadge();
               renderTicketsTab();
-              showToast(res.emailSent ? "Reply saved & customer emailed!" : "Reply saved (Resend email not configured)");
+              showToast(res.emailSent ? "Reply saved & customer emailed!" : (res.emailWarning || "Reply saved (Resend email not configured)"));
             } catch (err) {
               showToast(err.message);
               sendBtn.disabled = false;
@@ -4224,7 +5451,9 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-4 p-4 rounded-xl bg-[#FAF5EF] border border-border">
-              <img src="${escapeHtml(currentProd.image)}" alt="${escapeHtml(currentProd.name)}" class="w-16 h-20 rounded object-cover bg-[#E4D5C5]">
+              <div class="w-16 h-20 rounded overflow-hidden bg-[#E4D5C5] shrink-0">
+                <img src="${escapeHtml(currentProd.image)}" alt="${escapeHtml(currentProd.name)}" class="w-full h-full object-cover" ${getImageFrameAttrs(currentProd.image)}>
+              </div>
               <div class="space-y-1">
                 <p class="font-semibold text-sm text-[#32191D]">${escapeHtml(currentProd.name)}</p>
                 <div class="flex flex-wrap gap-1.5 text-[11px]">
@@ -4250,7 +5479,9 @@
                       .map(
                         (entry, idx) => `
                           <div class="rounded-xl bg-[#EEE2D4] border ${idx < 4 ? "border-primary ring-1 ring-primary/25" : "border-border"} p-4 flex gap-3.5 items-start">
-                            <img src="${escapeHtml(entry.candidate.image)}" alt="${escapeHtml(entry.candidate.name)}" class="w-16 h-20 rounded-lg object-cover bg-[#E4D5C5] shrink-0">
+                            <div class="w-16 h-20 rounded-lg overflow-hidden bg-[#E4D5C5] shrink-0">
+                              <img src="${escapeHtml(entry.candidate.image)}" alt="${escapeHtml(entry.candidate.name)}" class="w-full h-full object-cover" ${getImageFrameAttrs(entry.candidate.image)}>
+                            </div>
                             <div class="min-w-0 flex-1 space-y-1.5">
                               <div class="flex items-start justify-between gap-2">
                                 <p class="font-semibold text-xs text-[#32191D] line-clamp-1">#${idx + 1} · ${escapeHtml(entry.candidate.name)}</p>
@@ -4358,6 +5589,18 @@
     if (desktopInput && desktopInput.value !== currentQuery) desktopInput.value = currentQuery;
     if (mobileInput && mobileInput.value !== currentQuery) mobileInput.value = currentQuery;
 
+    if (path === "/login") {
+      await renderLogin(url.searchParams);
+      return;
+    }
+    if (path === "/signup") {
+      await renderSignup(url.searchParams);
+      return;
+    }
+    if (path === "/account") {
+      await renderAccount();
+      return;
+    }
     if (path === "/contact") {
       renderContact();
       return;
@@ -4436,7 +5679,9 @@
             (p) => `
               <a href="/products/${encodeURIComponent(p.slug)}" data-link class="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-surface transition-colors">
                 <div class="flex items-center gap-3 min-w-0">
-                  <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" class="w-11 h-11 rounded object-cover bg-[#E4D5C5] shrink-0">
+                  <div class="w-11 h-11 rounded overflow-hidden bg-[#E4D5C5] shrink-0">
+                    <img src="${escapeHtml(p.image)}" alt="${escapeHtml(p.name)}" class="w-full h-full object-cover" ${getImageFrameAttrs(p.image)}>
+                  </div>
                   <span class="text-[13px] font-ibm-plex-sans text-foreground truncate">${highlightMatch(p.name, q)}</span>
                 </div>
                 <span class="text-xs font-ibm-plex-sans font-medium text-foreground shrink-0">₹${formatINR(p.price)}</span>
@@ -4573,23 +5818,21 @@
       return;
     }
 
-    const orders = safeJsonParseLocal(localStorage.getItem(ORDERS_STORAGE_KEY), []);
-    const found = Array.isArray(orders)
-      ? orders.find((o) => o && typeof o.id === "string" && o.id.toLowerCase() === orderId.toLowerCase())
-      : null;
-
-    if (found) {
-      trackStatusBox.className = "rounded-lg p-3.5 text-xs font-ibm-plex-sans bg-green-50 text-green-800 border border-green-200";
-      trackStatusBox.innerHTML = `<strong>${escapeHtml(found.id)}</strong>: ${escapeHtml(found.status)}`;
-    } else {
-      trackStatusBox.className = "rounded-lg p-3.5 text-xs font-ibm-plex-sans bg-amber-50 text-amber-800 border border-amber-200";
-      trackStatusBox.textContent = `No order found matching ID "${orderId}" and ${contact}. Please verify your confirmation details.`;
-    }
+    trackStatusBox.className = "rounded-lg p-3.5 text-xs font-ibm-plex-sans bg-amber-50 text-amber-800 border border-amber-200";
+    trackStatusBox.textContent = `No order found matching ID "${orderId}" and ${contact}. Please verify your confirmation details.`;
     trackStatusBox.classList.remove("hidden");
   });
 
-  // --- Link, Quick-Add & Wishlist Interception ---
+  // --- Link, Quick-Add, Account Sign-Out & Wishlist Interception ---
   document.addEventListener("click", (e) => {
+    const logoutBtn = e.target.closest("[data-customer-logout]");
+    if (logoutBtn) {
+      e.preventDefault();
+      closeMobileMenu();
+      customerSignOut();
+      return;
+    }
+
     const quickAddBtn = e.target.closest("[data-quick-add]");
     if (quickAddBtn) {
       e.preventDefault();
@@ -4647,5 +5890,9 @@
   ensureCatalogLoaded();
   updateCartBadges();
   updateWishlistBadges();
+  updateHeaderAccountUI();
+  getValidCustomerSession().then((s) => {
+    if (s) hydrateCustomerProfileUsername(s.access_token, s.user_id);
+  });
   renderRoute();
 })();

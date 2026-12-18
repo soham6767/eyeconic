@@ -4,7 +4,7 @@ const {
   resolveRequestOrigin,
   verifyRequestOrigin,
   getClientIp,
-  checkRateLimit,
+  checkRateLimitDistributed,
   safeJsonParse,
   stripControlChars,
   getSupabaseServerConfig,
@@ -35,7 +35,7 @@ exports.handler = async (event) => {
   }
 
   const clientIp = getClientIp(event);
-  if (!checkRateLimit(clientIp, "ticket-reply", 30, 60 * 1000)) {
+  if (!(await checkRateLimitDistributed(clientIp, "ticket-reply", 30, 60 * 1000))) {
     return jsonResponse(429, { error: "Too many reply requests. Please wait a minute." }, requestOrigin);
   }
 
@@ -106,7 +106,6 @@ exports.handler = async (event) => {
       {
         sender: "admin",
         sender_name: "Eyeconic Support",
-        sender_email: (adminCheck.user && adminCheck.user.email) || "",
         body: replyMessage,
         created_at: nowIso
       }
@@ -137,11 +136,14 @@ exports.handler = async (event) => {
       : { ...ticket, messages: updatedMessages, status: nextStatus, updated_at: nowIso };
 
     let emailSent = false;
+    let emailWarning = null;
     const apiKey = (process.env.RESEND_API_KEY || "").trim();
     const supportEmail = (process.env.SUPPORT_EMAIL || process.env.ORDER_NOTIFICATION_EMAIL || "").trim();
     const fromEmail = (process.env.RESEND_FROM_EMAIL || "Eyeconic Support <onboarding@resend.dev>").trim();
 
-    if (apiKey && ticket.email) {
+    if (!apiKey) {
+      emailWarning = "Reply saved in DB, but RESEND_API_KEY is not configured for customer emails.";
+    } else if (ticket.email) {
       try {
         const emailPayload = {
           from: fromEmail,
@@ -178,12 +180,29 @@ exports.handler = async (event) => {
           body: JSON.stringify(emailPayload)
         });
         emailSent = emailRes.ok;
+        if (!emailRes.ok) {
+          const errData = await emailRes.json().catch(() => null);
+          const providerMsg = (errData && (errData.message || errData.error)) || `HTTP ${emailRes.status}`;
+          emailWarning = fromEmail.toLowerCase().includes("onboarding@resend.dev")
+            ? `Reply saved in DB, but customer email failed (${providerMsg}). Set RESEND_FROM_EMAIL to a verified domain in Netlify.`
+            : `Reply saved in DB, but customer email failed (${providerMsg}).`;
+        }
       } catch {
         emailSent = false;
+        emailWarning = "Reply saved in DB, but outbound email delivery failed.";
       }
     }
 
-    return jsonResponse(200, { sent: true, emailSent, ticket: updatedTicket }, requestOrigin);
+    return jsonResponse(
+      200,
+      {
+        sent: true,
+        emailSent,
+        ...(emailWarning ? { emailWarning } : {}),
+        ticket: updatedTicket
+      },
+      requestOrigin
+    );
   } catch {
     return jsonResponse(500, { error: "Unable to send reply right now" }, requestOrigin);
   }

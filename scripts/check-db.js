@@ -85,10 +85,16 @@ async function main() {
   const ticketsCheck = await checkTable(url, secKey, "support_tickets", "ticket_id");
   console.log("Table public.support_tickets:", ticketsCheck.ok ? "OK" : "MISSING (run supabase-schema.sql in Supabase SQL Editor)");
 
+  const pendingCheck = await checkTable(url, secKey, "pending_orders", "razorpay_order_id");
+  console.log("Table public.pending_orders:", pendingCheck.ok ? "OK" : "MISSING (run supabase-schema.sql in Supabase SQL Editor)");
+
+  const rateLimitsCheck = await checkTable(url, secKey, "rate_limits", "key");
+  console.log("Table public.rate_limits:", rateLimitsCheck.ok ? "OK" : "MISSING (run supabase-schema.sql in Supabase SQL Editor)");
+
   const bucketRes = await ensureStorageBucket(url, secKey);
   console.log("Bucket product-images:", bucketRes.status);
 
-  if (!productsCheck.ok || !ticketsCheck.ok || !ordersCheck.ok) {
+  if (!productsCheck.ok || !ticketsCheck.ok || !ordersCheck.ok || !pendingCheck.ok || !rateLimitsCheck.ok) {
     console.log("\nNext step: Run supabase-schema.sql in Supabase Dashboard -> SQL Editor, then run `npm run seed:products`.");
     process.exitCode = 2;
   } else {

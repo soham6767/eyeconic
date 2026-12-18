@@ -4,13 +4,16 @@ const {
   resolveRequestOrigin,
   verifyRequestOrigin,
   getClientIp,
-  checkRateLimit,
+  checkRateLimitDistributed,
   safeJsonParse,
   sanitizeCustomer,
   computeServerOrder,
   generateOrderId,
   getOrderTokenSecret,
-  signOrderToken
+  signOrderToken,
+  getSupabaseServerConfig,
+  verifySupabaseUser,
+  savePendingOrder
 } = require("./_security");
 
 exports.handler = async (event) => {
@@ -37,16 +40,17 @@ exports.handler = async (event) => {
   }
 
   const clientIp = getClientIp(event);
-  if (!checkRateLimit(clientIp, "create-order", 25, 60 * 1000)) {
+  if (!(await checkRateLimitDistributed(clientIp, "create-order", 25, 60 * 1000))) {
     return jsonResponse(429, { error: "Too many checkout requests. Please wait a minute and try again." }, requestOrigin);
   }
 
   const keyId = (process.env.RAZORPAY_KEY_ID || "").trim();
   const keySecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
-  if (!keyId || !keySecret) {
+  const { serviceKey } = getSupabaseServerConfig();
+  if (!keyId || !keySecret || !serviceKey) {
     return jsonResponse(
       503,
-      { error: "Razorpay keys not configured yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Netlify Environment Variables." },
+      { error: "Server payment or database credentials not configured yet." },
       requestOrigin
     );
   }
@@ -57,6 +61,18 @@ exports.handler = async (event) => {
   } catch (err) {
     return jsonResponse(err.statusCode || 400, { error: err.message || "Invalid JSON request body" }, requestOrigin);
   }
+
+  const reqHeaders = event.headers || {};
+  const authHeader = reqHeaders.authorization || reqHeaders.Authorization || "";
+  const userCheck = await verifySupabaseUser(authHeader);
+  if (!userCheck.ok) {
+    return jsonResponse(
+      userCheck.statusCode === 503 ? 503 : 401,
+      { error: userCheck.statusCode === 503 ? userCheck.error : "Please sign in to place an order." },
+      requestOrigin
+    );
+  }
+  const authenticatedUserId = (userCheck.user && (userCheck.user.id || userCheck.user.sub)) || null;
 
   const customerResult = sanitizeCustomer(body.customer);
   if (customerResult.error) {
@@ -90,11 +106,9 @@ exports.handler = async (event) => {
           customer_name: customer.name.slice(0, 80),
           customer_email: customer.email.slice(0, 100),
           customer_phone: customer.phone.slice(0, 20),
-          shipping_address: customer.address.slice(0, 220),
           subtotal: String(pricing.subtotal),
           discount_percent: String(pricing.discountPercent),
-          coupon_code: pricing.couponCode || "",
-          items_compact: items.map((it) => `${it.slug}:${it.qty}`).join(",").slice(0, 250)
+          coupon_code: pricing.couponCode || ""
         }
       })
     });
@@ -105,11 +119,28 @@ exports.handler = async (event) => {
       return jsonResponse(rzpRes.status >= 400 && rzpRes.status < 500 ? rzpRes.status : 502, { error: msg }, requestOrigin);
     }
 
+    await savePendingOrder({
+      razorpay_order_id: data.id,
+      order_id: orderId,
+      user_id: authenticatedUserId,
+      customer_name: customer.name,
+      email: customer.email,
+      phone: customer.phone,
+      shipping_address: customer.address,
+      items,
+      subtotal: pricing.subtotal,
+      discount_percent: pricing.discountPercent,
+      discount_amount: pricing.discountAmount,
+      coupon_code: pricing.couponCode || null,
+      total: pricing.finalTotal
+    });
+
     const tokenSecret = getOrderTokenSecret(keySecret);
     const orderToken = signOrderToken(
       {
         orderId,
         razorpayOrderId: data.id,
+        userId: authenticatedUserId,
         amountPaise: pricing.amountPaise,
         currency: data.currency || "INR",
         customer,

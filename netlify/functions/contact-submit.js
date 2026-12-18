@@ -5,7 +5,7 @@ const {
   resolveRequestOrigin,
   verifyRequestOrigin,
   getClientIp,
-  checkRateLimit,
+  checkRateLimitDistributed,
   safeJsonParse,
   stripControlChars,
   getSupabaseServerConfig
@@ -39,7 +39,7 @@ exports.handler = async (event) => {
   }
 
   const clientIp = getClientIp(event);
-  if (!checkRateLimit(clientIp, "contact-submit", 10, 60 * 1000)) {
+  if (!(await checkRateLimitDistributed(clientIp, "contact-submit", 10, 60 * 1000))) {
     return jsonResponse(429, { error: "Too many support requests. Please wait a minute before retrying." }, requestOrigin);
   }
 
@@ -50,11 +50,44 @@ exports.handler = async (event) => {
     return jsonResponse(err.statusCode || 400, { error: err.message || "Invalid request" }, requestOrigin);
   }
 
+  // Reject automated bot submissions filling the hidden honeypot field
+  if (stripControlChars(body.website || "").length > 0) {
+    return jsonResponse(400, { error: "Unable to process support request." }, requestOrigin);
+  }
+
+  // Verify Cloudflare Turnstile challenge whenever TURNSTILE_SECRET_KEY is configured
+  const turnstileSecret = (process.env.TURNSTILE_SECRET_KEY || "").trim();
+  if (turnstileSecret) {
+    const turnstileToken = stripControlChars(body.turnstileToken || "").slice(0, 2048);
+    if (!turnstileToken) {
+      return jsonResponse(400, { error: "Please complete the human verification check." }, requestOrigin);
+    }
+    try {
+      const verifyParams = new URLSearchParams();
+      verifyParams.set("secret", turnstileSecret);
+      verifyParams.set("response", turnstileToken);
+      if (clientIp && clientIp !== "unknown" && !clientIp.startsWith("anon-")) {
+        verifyParams.set("remoteip", clientIp);
+      }
+      const tsRes = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: verifyParams.toString()
+      });
+      const tsData = await tsRes.json().catch(() => null);
+      if (!tsRes.ok || !tsData || !tsData.success) {
+        return jsonResponse(400, { error: "Human verification failed. Please retry." }, requestOrigin);
+      }
+    } catch {
+      return jsonResponse(503, { error: "Unable to verify human check right now. Please try again." }, requestOrigin);
+    }
+  }
+
   const name = stripControlChars(body.name).slice(0, 100);
   const email = stripControlChars(body.email).toLowerCase().slice(0, 150);
   const orderId = stripControlChars(body.orderId || "").slice(0, 40);
   const rawCategory = stripControlChars(body.category || "General Query").slice(0, 80);
-  const category = ALLOWED_CATEGORIES.has(rawCategory) ? rawCategory : rawCategory || "General Query";
+  const category = ALLOWED_CATEGORIES.has(rawCategory) ? rawCategory : "General Query";
   const rawSubject = stripControlChars(body.subject || "").slice(0, 160);
   const subject = rawSubject || `${category} Inquiry`;
   const message = stripControlChars(body.message).slice(0, 1500);

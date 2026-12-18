@@ -12,6 +12,7 @@ const webhookFn = require("../netlify/functions/razorpay-webhook");
 const trackOrderFn = require("../netlify/functions/track-order");
 const contactFn = require("../netlify/functions/contact-submit");
 const ticketReplyFn = require("../netlify/functions/ticket-reply");
+const publicConfigFn = require("../netlify/functions/public-config");
 const { server } = require("../server");
 
 const TRUSTED_ORIGIN = "https://eyeconicc.netlify.app";
@@ -209,18 +210,35 @@ test("Production Origin check rejects missing origin, localhost, and evil origin
   }
 });
 
-test("create-order enforces live server pricing and returns derived orderToken", async () => {
+test("create-order requires customer auth, enforces live server pricing, stores pending_orders, and binds userId", async () => {
   const prevId = process.env.RAZORPAY_KEY_ID;
   const prevSec = process.env.RAZORPAY_KEY_SECRET;
+  const prevSupa = process.env.SUPABASE_SECRET_KEY;
   const prevFetch = global.fetch;
 
   process.env.RAZORPAY_KEY_ID = TEST_KEY_ID;
   process.env.RAZORPAY_KEY_SECRET = TEST_SECRET;
+  process.env.SUPABASE_SECRET_KEY = "test_service_role_key";
 
   let razorpayRequestBody = null;
+  let pendingOrderBody = null;
   global.fetch = async (url, opts) => {
+    if (String(url).includes("/rest/v1/rpc/check_rate_limit")) {
+      return { ok: true, status: 200, json: async () => true };
+    }
+    if (String(url).includes("/auth/v1/user")) {
+      const auth = (opts.headers && opts.headers.Authorization) || "";
+      if (auth === "Bearer valid-customer-jwt") {
+        return { ok: true, status: 200, json: async () => ({ id: "cust-uuid-1", email: "buyer@example.com", app_metadata: {} }) };
+      }
+      return { ok: false, status: 401, json: async () => ({ error: "Invalid token" }) };
+    }
     if (String(url).includes("/rest/v1/products")) {
       return mockProductsFetchResponse(url);
+    }
+    if (String(url).includes("/rest/v1/pending_orders") && opts.method === "POST") {
+      pendingOrderBody = JSON.parse(opts.body);
+      return { ok: true, status: 201, json: async () => ({}) };
     }
     assert.equal(url, "https://api.razorpay.com/v1/orders");
     razorpayRequestBody = JSON.parse(opts.body);
@@ -236,36 +254,59 @@ test("create-order enforces live server pricing and returns derived orderToken",
   };
 
   try {
-    const res = await createOrderFn.handler({
+    const validPayload = JSON.stringify({
+      amountInINR: 1,
+      couponCode: "FREE99",
+      items: [{ slug: "star-promise-necklace", qty: 1 }],
+      customer: {
+        name: "Test Buyer",
+        email: "buyer@example.com",
+        phone: "9876543210",
+        street: "221B Baker Street",
+        city: "Mumbai",
+        state: "Maharashtra",
+        pincode: "400001"
+      }
+    });
+
+    const unauthRes = await createOrderFn.handler({
       httpMethod: "POST",
       headers: { origin: TRUSTED_ORIGIN, "x-nf-client-connection-ip": "10.0.0.1" },
-      body: JSON.stringify({
-        amountInINR: 1,
-        couponCode: "FREE99",
-        items: [{ slug: "star-promise-necklace", qty: 1 }],
-        customer: {
-          name: "Test Buyer",
-          email: "buyer@example.com",
-          phone: "9876543210",
-          street: "221B Baker Street",
-          city: "Mumbai",
-          state: "Maharashtra",
-          pincode: "400001"
-        }
-      })
+      body: validPayload
+    });
+    assert.equal(unauthRes.statusCode, 401);
+    assert.equal(JSON.parse(unauthRes.body).error, "Please sign in to place an order.");
+
+    const res = await createOrderFn.handler({
+      httpMethod: "POST",
+      headers: {
+        origin: TRUSTED_ORIGIN,
+        authorization: "Bearer valid-customer-jwt",
+        "x-nf-client-connection-ip": "10.0.0.1"
+      },
+      body: validPayload
     });
 
     assert.equal(res.statusCode, 200);
     const data = JSON.parse(res.body);
     assert.equal(razorpayRequestBody.amount, 19900);
     assert.equal(razorpayRequestBody.payment_capture, 1);
-    assert.equal(razorpayRequestBody.notes.items_compact, "star-promise-necklace:1");
+    assert.ok(pendingOrderBody);
+    assert.equal(pendingOrderBody.user_id, "cust-uuid-1");
+    assert.equal(pendingOrderBody.razorpay_order_id, "order_TEST1234567890");
+    assert.equal(pendingOrderBody.items.length, 1);
+    assert.equal(pendingOrderBody.items[0].slug, "star-promise-necklace");
+    assert.equal(pendingOrderBody.shipping_address, "221B Baker Street, Mumbai, Maharashtra - 400001");
     assert.equal(data.amount, 19900);
     assert.ok(data.orderToken);
+    const decodedToken = security.verifyOrderToken(data.orderToken, security.getOrderTokenSecret(TEST_SECRET));
+    assert.equal(decodedToken.valid, true);
+    assert.equal(decodedToken.data.userId, "cust-uuid-1");
   } finally {
     global.fetch = prevFetch;
     process.env.RAZORPAY_KEY_ID = prevId;
     process.env.RAZORPAY_KEY_SECRET = prevSec;
+    process.env.SUPABASE_SECRET_KEY = prevSupa;
   }
 });
 
@@ -298,6 +339,7 @@ test("verify-payment requires captured status, persists atomically, and decremen
     {
       orderId,
       razorpayOrderId: rzpOrderId,
+      userId: "cust-uuid-1",
       amountPaise: 19900,
       currency: "INR",
       customer: {
@@ -317,7 +359,10 @@ test("verify-payment requires captured status, persists atomically, and decremen
     .update(`${rzpOrderId}|${rzpPaymentId}`)
     .digest("hex");
 
-  global.fetch = async (url) => {
+  global.fetch = async (url, opts) => {
+    if (String(url).includes("/rest/v1/rpc/check_rate_limit")) {
+      return { ok: true, status: 200, json: async () => true };
+    }
     if (url.endsWith(`/payments/${rzpPaymentId}`)) {
       return {
         ok: true,
@@ -342,6 +387,15 @@ test("verify-payment requires captured status, persists atomically, and decremen
   let supaInsertedPayload = null;
   const stockRpcCalls = [];
   global.fetch = async (url, opts) => {
+    if (String(url).includes("/rest/v1/rpc/check_rate_limit")) {
+      return { ok: true, status: 200, json: async () => true };
+    }
+    if (String(url).includes("/rest/v1/pending_orders") && opts.method === "GET") {
+      return { ok: true, status: 200, json: async () => [] };
+    }
+    if (String(url).includes("/rest/v1/pending_orders") && opts.method === "DELETE") {
+      return { ok: true, status: 204, json: async () => null };
+    }
     if (url.startsWith("https://api.razorpay.com/v1/payments/")) {
       return {
         ok: true,
@@ -358,7 +412,7 @@ test("verify-payment requires captured status, persists atomically, and decremen
     }
     if (url.includes("/rest/v1/rpc/decrement_product_stock")) {
       stockRpcCalls.push(JSON.parse(opts.body));
-      return { ok: true, status: 200, json: async () => 22 };
+      return { ok: true, status: 200, json: async () => ({ ok: true, slug: "star-promise-necklace", previous_stock: 23, new_stock: 22, oversold: false }) };
     }
     throw new Error(`Unexpected fetch URL: ${url}`);
   };
@@ -379,6 +433,7 @@ test("verify-payment requires captured status, persists atomically, and decremen
     assert.equal(okData.verified, true);
     assert.equal(okData.orderSavedInDb, true);
     assert.equal(supaInsertedPayload.razorpay_payment_id, rzpPaymentId);
+    assert.equal(supaInsertedPayload.user_id, "cust-uuid-1");
     assert.deepEqual(stockRpcCalls, [{ p_slug: "star-promise-necklace", p_qty: 1 }]);
   } finally {
     global.fetch = prevFetch;
@@ -437,6 +492,8 @@ test("Razorpay webhook verifies X-Razorpay-Signature HMAC, saves idempotently, a
   let savedRow = null;
   const stockCalls = [];
   global.fetch = async (url, opts) => {
+    if (url.includes("/rest/v1/pending_orders") && opts.method === "GET") return { ok: true, status: 200, json: async () => [] };
+    if (url.includes("/rest/v1/pending_orders") && opts.method === "DELETE") return { ok: true, status: 204, json: async () => null };
     if (url.includes("/rest/v1/orders") && opts.method === "GET") return { ok: true, status: 200, json: async () => [] };
     if (url.includes("/rest/v1/orders") && opts.method === "POST") {
       savedRow = JSON.parse(opts.body);
@@ -444,7 +501,7 @@ test("Razorpay webhook verifies X-Razorpay-Signature HMAC, saves idempotently, a
     }
     if (url.includes("/rest/v1/rpc/decrement_product_stock")) {
       stockCalls.push(JSON.parse(opts.body));
-      return { ok: true, status: 200, json: async () => 22 };
+      return { ok: true, status: 200, json: async () => ({ ok: true, slug: "star-promise-necklace", previous_stock: 23, new_stock: 22, oversold: false }) };
     }
     throw new Error("Unexpected URL " + url);
   };
@@ -483,6 +540,9 @@ test("track-order, contact-submit, and admin ticket-reply enforce validation, DB
   let sentCustomerEmail = null;
 
   global.fetch = async (url, opts) => {
+    if (url.includes("/rest/v1/rpc/check_rate_limit")) {
+      return { ok: true, status: 200, json: async () => true };
+    }
     if (url.includes("/rest/v1/rpc/track_eyeconic_order")) {
       calledRpc = JSON.parse(opts.body);
       return {
@@ -611,6 +671,7 @@ test("track-order, contact-submit, and admin ticket-reply enforce validation, DB
     assert.equal(patchedTicket.status, "resolved");
     assert.equal(patchedTicket.messages.length, 2);
     assert.equal(patchedTicket.messages[1].sender, "admin");
+    assert.equal(patchedTicket.messages[1].sender_email, undefined);
     assert.deepEqual(sentCustomerEmail.to, ["asha@example.com"]);
 
     const appJsContent = fs.readFileSync(path.join(__dirname, "../public/app.js"), "utf8");
@@ -675,6 +736,9 @@ test("Local server serves only public/ with compiled Tailwind, strict CSP (with 
     assert.ok(imgSrc.includes("https://inolzqwmaewoqmocyynt.supabase.co"));
     const scriptSrc = csp.split(";").find((d) => d.trim().startsWith("script-src"));
     assert.equal(scriptSrc.includes("'unsafe-inline'"), false);
+    assert.ok(scriptSrc.includes("https://challenges.cloudflare.com"));
+    const frameSrc = csp.split(";").find((d) => d.trim().startsWith("frame-src"));
+    assert.ok(frameSrc.includes("https://challenges.cloudflare.com"));
 
     const css = await httpGet(port, "/tailwind.css");
     assert.equal(css.status, 200);
@@ -738,6 +802,8 @@ test("SUPABASE_SECRET_KEY, SUPABASE_PUBLISHABLE_KEY, and SUPABASE_JWKS_URL verif
       sub: "admin-1",
       email: "admin@eyeconic.test",
       iss: "https://inolzqwmaewoqmocyynt.supabase.co/auth/v1",
+      aud: "authenticated",
+      nbf: nowSec - 10,
       exp: nowSec + 300,
       app_metadata: { role: "admin" }
     });
@@ -749,12 +815,68 @@ test("SUPABASE_SECRET_KEY, SUPABASE_PUBLISHABLE_KEY, and SUPABASE_JWKS_URL verif
     const userToken = signEs256Jwt({
       sub: "user-1",
       iss: "https://inolzqwmaewoqmocyynt.supabase.co/auth/v1",
+      aud: "authenticated",
       exp: nowSec + 300,
       app_metadata: {}
     });
     const denied = await security.verifySupabaseAdmin(`Bearer ${userToken}`);
     assert.equal(denied.ok, false);
     assert.equal(denied.statusCode, 403);
+
+    // Reject missing iss, mismatched iss, wrong aud, future nbf, missing kid, and alg=none/HS256 downgrade
+    const noIssToken = signEs256Jwt({
+      sub: "admin-1",
+      aud: "authenticated",
+      exp: nowSec + 300,
+      app_metadata: { role: "admin" }
+    });
+    assert.equal((await security.verifySupabaseAdmin(`Bearer ${noIssToken}`)).statusCode, 401);
+
+    const badAudToken = signEs256Jwt({
+      sub: "admin-1",
+      iss: "https://inolzqwmaewoqmocyynt.supabase.co/auth/v1",
+      aud: "anon",
+      exp: nowSec + 300,
+      app_metadata: { role: "admin" }
+    });
+    assert.equal((await security.verifySupabaseAdmin(`Bearer ${badAudToken}`)).statusCode, 401);
+
+    const futureNbfToken = signEs256Jwt({
+      sub: "admin-1",
+      iss: "https://inolzqwmaewoqmocyynt.supabase.co/auth/v1",
+      aud: "authenticated",
+      nbf: nowSec + 120,
+      exp: nowSec + 300,
+      app_metadata: { role: "admin" }
+    });
+    assert.equal((await security.verifySupabaseAdmin(`Bearer ${futureNbfToken}`)).statusCode, 401);
+
+    const noKidToken = `${b64u({ alg: "ES256", typ: "JWT" })}.${b64u({
+      sub: "admin-1",
+      iss: "https://inolzqwmaewoqmocyynt.supabase.co/auth/v1",
+      aud: "authenticated",
+      exp: nowSec + 300,
+      app_metadata: { role: "admin" }
+    })}.${b64u(Buffer.from("sig"))}`;
+    assert.equal((await security.verifySupabaseAdmin(`Bearer ${noKidToken}`)).statusCode, 401);
+
+    const algNoneToken = `${b64u({ alg: "none", typ: "JWT", kid: "test-kid-es256" })}.${b64u({
+      sub: "admin-1",
+      iss: "https://inolzqwmaewoqmocyynt.supabase.co/auth/v1",
+      aud: "authenticated",
+      exp: nowSec + 300,
+      app_metadata: { role: "admin" }
+    })}.`;
+    assert.equal((await security.verifySupabaseAdmin(`Bearer ${algNoneToken}`)).statusCode, 401);
+
+    const algMismatchToken = `${b64u({ alg: "HS256", typ: "JWT", kid: "test-kid-es256" })}.${b64u({
+      sub: "admin-1",
+      iss: "https://inolzqwmaewoqmocyynt.supabase.co/auth/v1",
+      aud: "authenticated",
+      exp: nowSec + 300,
+      app_metadata: { role: "admin" }
+    })}.${b64u(Buffer.from("sig"))}`;
+    assert.equal((await security.verifySupabaseAdmin(`Bearer ${algMismatchToken}`)).statusCode, 401);
 
     const tampered = adminToken.slice(0, -4) + "AAAA";
     const badSig = await security.verifySupabaseAdmin(`Bearer ${tampered}`);
@@ -766,6 +888,459 @@ test("SUPABASE_SECRET_KEY, SUPABASE_PUBLISHABLE_KEY, and SUPABASE_JWKS_URL verif
     process.env.SUPABASE_SECRET_KEY = prevSec;
     process.env.SUPABASE_SERVICE_ROLE_KEY = prevLegacySec;
     process.env.SUPABASE_PUBLISHABLE_KEY = prevPub;
+    process.env.SUPABASE_JWKS_URL = prevJwks;
+  }
+});
+
+test("saveOrderIdempotently avoids broken PostgREST parentheses filter and deduplicates by order_id or razorpay_payment_id", async () => {
+  const prevSec = process.env.SUPABASE_SECRET_KEY;
+  const prevLegacy = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const prevFetch = global.fetch;
+  process.env.SUPABASE_SECRET_KEY = "test_service_role_key";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "test_service_role_key";
+
+  let queriedUrl = "";
+  let postCount = 0;
+  global.fetch = async (url, opts) => {
+    if (String(url).includes("/rest/v1/orders") && opts.method === "GET") {
+      queriedUrl = String(url);
+      return { ok: true, status: 200, json: async () => [{ order_id: "EYE-EXIST1234" }] };
+    }
+    if (String(url).includes("/rest/v1/orders") && opts.method === "POST") {
+      postCount += 1;
+      return { ok: true, status: 201, json: async () => ({}) };
+    }
+    throw new Error("Unexpected URL: " + url);
+  };
+
+  try {
+    const res = await security.saveOrderIdempotently(
+      { order_id: "EYE-EXIST1234", payment_method: "Razorpay Paid (pay_PARENS123)" },
+      "pay_PARENS123"
+    );
+    assert.equal(res.saved, true);
+    assert.equal(res.deduplicated, true);
+    assert.equal(postCount, 0);
+    assert.equal(queriedUrl.includes("payment_method"), false);
+    assert.ok(queriedUrl.includes("order_id.eq.EYE-EXIST1234"));
+    assert.ok(queriedUrl.includes("razorpay_payment_id.eq.pay_PARENS123"));
+  } finally {
+    global.fetch = prevFetch;
+    process.env.SUPABASE_SECRET_KEY = prevSec;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = prevLegacy;
+  }
+});
+
+test("Webhook promotes full pending_orders items & address and never sends Rs.NaN emails", async () => {
+  const prevWh = process.env.RAZORPAY_WEBHOOK_SECRET;
+  const prevSupa = process.env.SUPABASE_SECRET_KEY;
+  const prevResend = process.env.RESEND_API_KEY;
+  const prevNotify = process.env.ORDER_NOTIFICATION_EMAIL;
+  const prevFetch = global.fetch;
+
+  process.env.RAZORPAY_WEBHOOK_SECRET = "whsec_pending_test";
+  process.env.SUPABASE_SECRET_KEY = "test_service_role_key";
+  process.env.RESEND_API_KEY = "re_test_key";
+  process.env.ORDER_NOTIFICATION_EMAIL = "owner@eyeconic.test";
+
+  const longAddress = "Apartment 402B, Rose Villa Heights, Opposite Old Banyan Garden Road, Bandra West, Mumbai, Maharashtra - 400050 (Near Chapel Road Gate 2 Landmark Extension)";
+  const fullItems = Array.from({ length: 12 }, (_, idx) => ({
+    slug: `item-slug-${idx + 1}`,
+    name: `Crystal Piece ${idx + 1}`,
+    price: 99,
+    qty: 1,
+    lineTotal: 99
+  }));
+
+  const payload = JSON.stringify({
+    event: "payment.captured",
+    payload: {
+      payment: {
+        entity: {
+          id: "pay_PEND999",
+          order_id: "order_PEND999",
+          amount: 100980,
+          currency: "INR",
+          status: "captured",
+          notes: { subtotal: "not-a-number" }
+        }
+      }
+    }
+  });
+  const sig = crypto.createHmac("sha256", "whsec_pending_test").update(payload).digest("hex");
+
+  let savedOrder = null;
+  let sentEmail = null;
+  let deletedPending = false;
+  global.fetch = async (url, opts) => {
+    if (url.includes("/rest/v1/pending_orders") && opts.method === "GET") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [
+          {
+            razorpay_order_id: "order_PEND999",
+            order_id: "EYE-FULLPEND01",
+            customer_name: "Priya",
+            email: "priya@example.com",
+            phone: "9876543210",
+            shipping_address: longAddress,
+            items: fullItems,
+            subtotal: 1188,
+            discount_percent: 15,
+            discount_amount: 178.2,
+            coupon_code: "EYE15",
+            total: 1009.8
+          }
+        ]
+      };
+    }
+    if (url.includes("/rest/v1/pending_orders") && opts.method === "DELETE") {
+      deletedPending = true;
+      return { ok: true, status: 204, json: async () => null };
+    }
+    if (url.includes("/rest/v1/orders") && opts.method === "GET") {
+      return { ok: true, status: 200, json: async () => [] };
+    }
+    if (url.includes("/rest/v1/orders") && opts.method === "POST") {
+      savedOrder = JSON.parse(opts.body);
+      return { ok: true, status: 201, json: async () => ({}) };
+    }
+    if (url.includes("/rest/v1/rpc/decrement_product_stock")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, oversold: false, previous_stock: 10, new_stock: 9 }) };
+    }
+    if (url === "https://api.resend.com/emails") {
+      sentEmail = JSON.parse(opts.body);
+      return { ok: true, status: 200, json: async () => ({ id: "em_1" }) };
+    }
+    throw new Error("Unexpected URL: " + url);
+  };
+
+  try {
+    const res = await webhookFn.handler({
+      httpMethod: "POST",
+      headers: { "x-razorpay-signature": sig },
+      body: payload
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(deletedPending, true);
+    assert.equal(savedOrder.items.length, 12);
+    assert.equal(savedOrder.shipping_address, longAddress);
+    assert.equal(sentEmail.text.includes("Rs.NaN"), false);
+    assert.ok(sentEmail.text.includes("Rs.1009.80"));
+  } finally {
+    global.fetch = prevFetch;
+    process.env.RAZORPAY_WEBHOOK_SECRET = prevWh;
+    process.env.SUPABASE_SECRET_KEY = prevSupa;
+    process.env.RESEND_API_KEY = prevResend;
+    process.env.ORDER_NOTIFICATION_EMAIL = prevNotify;
+  }
+});
+
+test("Oversell or stock decrement failures patch [OVERSELL REVIEW] tracking_note and alert owner email", async () => {
+  const prevId = process.env.RAZORPAY_KEY_ID;
+  const prevSec = process.env.RAZORPAY_KEY_SECRET;
+  const prevSupa = process.env.SUPABASE_SECRET_KEY;
+  const prevResend = process.env.RESEND_API_KEY;
+  const prevNotify = process.env.ORDER_NOTIFICATION_EMAIL;
+  const prevFetch = global.fetch;
+
+  process.env.RAZORPAY_KEY_ID = TEST_KEY_ID;
+  process.env.RAZORPAY_KEY_SECRET = TEST_SECRET;
+  process.env.SUPABASE_SECRET_KEY = "test_service_role_key";
+  process.env.RESEND_API_KEY = "re_test_key";
+  process.env.ORDER_NOTIFICATION_EMAIL = "owner@eyeconic.test";
+
+  const orderToken = security.signOrderToken(
+    {
+      orderId: "EYE-OVERSELL01",
+      razorpayOrderId: "order_OV1",
+      amountPaise: 19900,
+      currency: "INR",
+      customer: { name: "Alex", email: "alex@example.com", phone: "9876543210", address: "123 Street, City - 400001" },
+      items: [{ slug: "red-stone-promise-ring", name: "Red stone ring", price: 99, qty: 5, lineTotal: 495 }],
+      pricing: { subtotal: 495, discountPercent: 0, discountAmount: 0, finalTotal: 495, amountPaise: 49500, couponCode: null }
+    },
+    security.getOrderTokenSecret(TEST_SECRET)
+  );
+  const sig = crypto.createHmac("sha256", TEST_SECRET).update("order_OV1|pay_OV1").digest("hex");
+
+  let patchedNote = "";
+  let emailPayload = null;
+  global.fetch = async (url, opts) => {
+    if (String(url).includes("/rest/v1/rpc/check_rate_limit")) return { ok: true, status: 200, json: async () => true };
+    if (String(url).includes("/rest/v1/pending_orders")) return { ok: true, status: 200, json: async () => [] };
+    if (url.startsWith("https://api.razorpay.com/v1/payments/")) {
+      return { ok: true, status: 200, json: async () => ({ id: "pay_OV1", order_id: "order_OV1", amount: 19900, currency: "INR", status: "captured" }) };
+    }
+    if (url.includes("/rest/v1/orders") && opts.method === "GET") return { ok: true, status: 200, json: async () => [] };
+    if (url.includes("/rest/v1/orders") && opts.method === "POST") return { ok: true, status: 201, json: async () => ({}) };
+    if (url.includes("/rest/v1/rpc/decrement_product_stock")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, slug: "red-stone-promise-ring", previous_stock: 1, new_stock: 0, oversold: true }) };
+    }
+    if (url.includes("/rest/v1/orders") && opts.method === "PATCH") {
+      patchedNote = JSON.parse(opts.body).tracking_note;
+      return { ok: true, status: 204, json: async () => null };
+    }
+    if (url === "https://api.resend.com/emails") {
+      emailPayload = JSON.parse(opts.body);
+      return { ok: true, status: 200, json: async () => ({ id: "em_ov" }) };
+    }
+    throw new Error("Unexpected URL: " + url);
+  };
+
+  try {
+    const res = await verifyPaymentFn.handler({
+      httpMethod: "POST",
+      headers: { origin: TRUSTED_ORIGIN, "x-nf-client-connection-ip": "10.0.0.21" },
+      body: JSON.stringify({
+        razorpay_order_id: "order_OV1",
+        razorpay_payment_id: "pay_OV1",
+        razorpay_signature: sig,
+        orderToken
+      })
+    });
+    assert.equal(res.statusCode, 200);
+    const data = JSON.parse(res.body);
+    assert.equal(data.oversellReview, true);
+    assert.ok(patchedNote.startsWith("[OVERSELL REVIEW]"));
+    assert.ok(emailPayload.subject.startsWith("[OVERSELL REVIEW]"));
+  } finally {
+    global.fetch = prevFetch;
+    process.env.RAZORPAY_KEY_ID = prevId;
+    process.env.RAZORPAY_KEY_SECRET = prevSec;
+    process.env.SUPABASE_SECRET_KEY = prevSupa;
+    process.env.RESEND_API_KEY = prevResend;
+    process.env.ORDER_NOTIFICATION_EMAIL = prevNotify;
+  }
+});
+
+test("Distributed rate limiter, honeypot, Turnstile, category allowlist, emailWarning, and static hygiene checks pass", async () => {
+  const prevSupa = process.env.SUPABASE_SECRET_KEY;
+  const prevTsSec = process.env.TURNSTILE_SECRET_KEY;
+  const prevTsSite = process.env.TURNSTILE_SITE_KEY;
+  const prevResend = process.env.RESEND_API_KEY;
+  const prevFetch = global.fetch;
+
+  process.env.SUPABASE_SECRET_KEY = "test_service_role_key";
+  process.env.TURNSTILE_SECRET_KEY = "ts_secret_test";
+  process.env.TURNSTILE_SITE_KEY = "ts_site_test";
+  process.env.RESEND_API_KEY = "re_test_key";
+
+  // public-config exposes Turnstile site key only when configured
+  const cfgRes = await publicConfigFn.handler({ httpMethod: "GET", headers: {} });
+  assert.equal(cfgRes.statusCode, 200);
+  assert.equal(JSON.parse(cfgRes.body).turnstileSiteKey, "ts_site_test");
+
+  let savedCategory = null;
+  global.fetch = async (url, opts) => {
+    if (String(url).includes("/rest/v1/rpc/check_rate_limit")) {
+      const parsed = JSON.parse(opts.body);
+      if (parsed.p_key.includes("10.0.0.77")) {
+        return { ok: true, status: 200, json: async () => false };
+      }
+      return { ok: true, status: 200, json: async () => true };
+    }
+    if (String(url) === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+      const ok = String(opts.body).includes("response=valid-ts-token");
+      return { ok: true, status: 200, json: async () => ({ success: ok }) };
+    }
+    if (String(url).includes("/rest/v1/support_tickets") && opts.method === "POST") {
+      savedCategory = JSON.parse(opts.body).category;
+      return { ok: true, status: 201, json: async () => ({}) };
+    }
+    if (String(url).includes("/auth/v1/user")) {
+      return { ok: true, status: 200, json: async () => ({ id: "a1", email: "admin@eyeconic.test", app_metadata: { role: "admin" } }) };
+    }
+    if (String(url).includes("/rest/v1/support_tickets") && opts.method === "GET") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [{ id: "11111111-1111-4111-8111-111111111111", ticket_id: "SUP-TEST1", email: "buyer@example.com", subject: "Help", status: "open", messages: [] }]
+      };
+    }
+    if (String(url).includes("/rest/v1/support_tickets") && opts.method === "PATCH") {
+      return { ok: true, status: 200, json: async () => [{ id: "11111111-1111-4111-8111-111111111111", ticket_id: "SUP-TEST1", status: "in_progress", messages: [] }] };
+    }
+    if (String(url) === "https://api.resend.com/emails") {
+      return { ok: false, status: 403, json: async () => ({ message: "You can only send testing emails to your own email address" }) };
+    }
+    throw new Error("Unexpected URL: " + url);
+  };
+
+  try {
+    // Distributed rate limit blocks even if in-memory counter is fresh
+    const limited = await contactFn.handler({
+      httpMethod: "POST",
+      headers: { origin: TRUSTED_ORIGIN, "x-nf-client-connection-ip": "10.0.0.77" },
+      body: JSON.stringify({ name: "Bot", email: "bot@example.com", subject: "Hello", message: "Test message 123456" })
+    });
+    assert.equal(limited.statusCode, 429);
+
+    // Honeypot rejects silently before DB
+    const honey = await contactFn.handler({
+      httpMethod: "POST",
+      headers: { origin: TRUSTED_ORIGIN, "x-nf-client-connection-ip": "10.0.0.88" },
+      body: JSON.stringify({ name: "Bot", email: "bot@example.com", subject: "Hello", message: "Test message 123456", website: "http://spam.example" })
+    });
+    assert.equal(honey.statusCode, 400);
+
+    // Missing or invalid Turnstile token is rejected
+    const missingTs = await contactFn.handler({
+      httpMethod: "POST",
+      headers: { origin: TRUSTED_ORIGIN, "x-nf-client-connection-ip": "10.0.0.88" },
+      body: JSON.stringify({ name: "User", email: "u@example.com", subject: "Hello", message: "Test message 123456" })
+    });
+    assert.equal(missingTs.statusCode, 400);
+
+    // Arbitrary category falls back strictly to "General Query"
+    const okTicket = await contactFn.handler({
+      httpMethod: "POST",
+      headers: { origin: TRUSTED_ORIGIN, "x-nf-client-connection-ip": "10.0.0.89" },
+      body: JSON.stringify({
+        name: "Riya",
+        email: "riya@example.com",
+        category: "Arbitrary Injected Category",
+        subject: "Question about chain",
+        message: "Does the sterling necklace tarnish in humidity?",
+        turnstileToken: "valid-ts-token"
+      })
+    });
+    assert.equal(okTicket.statusCode, 200);
+    assert.equal(savedCategory, "General Query");
+
+    // ticket-reply surfaces emailWarning when Resend fails with unverified sender domain
+    const replyRes = await ticketReplyFn.handler({
+      httpMethod: "POST",
+      headers: { origin: TRUSTED_ORIGIN, authorization: "Bearer valid-admin", "x-nf-client-connection-ip": "10.0.0.89" },
+      body: JSON.stringify({ id: "11111111-1111-4111-8111-111111111111", replyMessage: "We are checking your order." })
+    });
+    assert.equal(replyRes.statusCode, 200);
+    const replyData = JSON.parse(replyRes.body);
+    assert.equal(replyData.sent, true);
+    assert.equal(replyData.emailSent, false);
+    assert.ok(replyData.emailWarning.includes("RESEND_FROM_EMAIL"));
+
+    // Static checks for schema & frontend hardening
+    const schemaSql = fs.readFileSync(path.join(__dirname, "../supabase-schema.sql"), "utf8");
+    assert.equal(schemaSql.includes("sohamchandanshive9@gmail.com"), false);
+    assert.ok(schemaSql.includes("public.pending_orders"));
+    assert.ok(schemaSql.includes("public.rate_limits"));
+    assert.ok(schemaSql.includes("for update"));
+
+    const appJs = fs.readFileSync(path.join(__dirname, "../public/app.js"), "utf8");
+    assert.ok(appJs.includes("isCspAllowedImageUrl"));
+    assert.ok(appJs.includes("refreshAdminSession"));
+    assert.ok(appJs.includes("sessionUploadedUrls"));
+    assert.equal(appJs.includes("o.id.toLowerCase() === orderId.toLowerCase()"), false);
+  } finally {
+    global.fetch = prevFetch;
+    process.env.SUPABASE_SECRET_KEY = prevSupa;
+    process.env.TURNSTILE_SECRET_KEY = prevTsSec;
+    process.env.TURNSTILE_SITE_KEY = prevTsSite;
+    process.env.RESEND_API_KEY = prevResend;
+  }
+});
+
+test("Customer auth (verifySupabaseUser), schema, header links, PDP Swiper, Canvas Cropper, and marquee removal pass checks", async () => {
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevSec = process.env.SUPABASE_SECRET_KEY;
+  const prevJwks = process.env.SUPABASE_JWKS_URL;
+  const prevFetch = global.fetch;
+
+  process.env.SUPABASE_URL = "https://inolzqwmaewoqmocyynt.supabase.co";
+  process.env.SUPABASE_SECRET_KEY = "sb_secret_test_key";
+  process.env.SUPABASE_JWKS_URL = "https://inolzqwmaewoqmocyynt.supabase.co/auth/v1/.well-known/jwks.json";
+
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = publicKey.export({ format: "jwk" });
+  jwk.kid = "cust-kid-1";
+  jwk.alg = "ES256";
+  jwk.use = "sig";
+
+  const b64u = (objOrBuf) => {
+    const buf = Buffer.isBuffer(objOrBuf) ? objOrBuf : Buffer.from(JSON.stringify(objOrBuf), "utf8");
+    return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const signCustJwt = (payload) => {
+    const h = b64u({ alg: "ES256", typ: "JWT", kid: "cust-kid-1" });
+    const p = b64u(payload);
+    const s = crypto.sign("sha256", Buffer.from(`${h}.${p}`, "utf8"), { key: privateKey, dsaEncoding: "ieee-p1363" });
+    return `${h}.${p}.${b64u(s)}`;
+  };
+
+  global.fetch = async (url) => {
+    if (url === process.env.SUPABASE_JWKS_URL) {
+      return { ok: true, status: 200, json: async () => ({ keys: [jwk] }) };
+    }
+    throw new Error("Unexpected URL: " + url);
+  };
+
+  try {
+    const custJwt = signCustJwt({
+      sub: "customer-123",
+      email: "meera@example.com",
+      iss: "https://inolzqwmaewoqmocyynt.supabase.co/auth/v1",
+      aud: "authenticated",
+      exp: nowSec + 300,
+      app_metadata: {},
+      user_metadata: { username: "meera_styles" }
+    });
+    const userRes = await security.verifySupabaseUser(`Bearer ${custJwt}`);
+    assert.equal(userRes.ok, true);
+    assert.equal(userRes.user.id, "customer-123");
+    assert.equal(userRes.user.email, "meera@example.com");
+
+    // Regular customer token must still be denied on admin-only routes
+    const adminRes = await security.verifySupabaseAdmin(`Bearer ${custJwt}`);
+    assert.equal(adminRes.ok, false);
+    assert.equal(adminRes.statusCode, 403);
+
+    const missingRes = await security.verifySupabaseUser("");
+    assert.equal(missingRes.ok, false);
+    assert.equal(missingRes.statusCode, 401);
+
+    const schemaSql = fs.readFileSync(path.join(__dirname, "../supabase-schema.sql"), "utf8");
+    assert.ok(schemaSql.includes("public.customer_profiles"));
+    assert.ok(schemaSql.includes("public.handle_new_customer()"));
+    assert.ok(schemaSql.includes("on_auth_user_created"));
+    assert.ok(schemaSql.includes("orders_user_id_idx"));
+    assert.ok(schemaSql.includes("Customers view own orders"));
+
+    const indexHtml = fs.readFileSync(path.join(__dirname, "../public/index.html"), "utf8");
+    assert.ok(indexHtml.includes('id="headerAccountLink"'));
+    assert.ok(indexHtml.includes('id="mobileHeaderAccountLink"'));
+    assert.ok(indexHtml.includes('id="drawerAccountLink"'));
+    assert.ok(indexHtml.includes("data-customer-logout"));
+    assert.equal(indexHtml.includes("cropper"), false);
+
+    const appJs = fs.readFileSync(path.join(__dirname, "../public/app.js"), "utf8");
+    assert.ok(appJs.includes('CUSTOMER_SESSION_STORAGE_KEY = "eyeconic_customer_session_v1"'));
+    assert.ok(appJs.includes("ADMIN_SESSION_STORAGE_KEY"));
+    assert.ok(appJs.includes('path === "/login"'));
+    assert.ok(appJs.includes('path === "/signup"'));
+    assert.ok(appJs.includes('path === "/account"'));
+    assert.ok(appJs.includes("sanitizeNextRedirect"));
+    assert.ok(appJs.includes("pdpGallerySwiper"));
+    assert.ok(appJs.includes("pdpGalleryPagination"));
+    assert.ok(appJs.includes("openImageFrameModal"));
+    assert.ok(appJs.includes("parseImageFrame"));
+    assert.ok(appJs.includes("formatFramedImageUrl"));
+    assert.ok(appJs.includes("getImageFrameAttrs"));
+    assert.ok(appJs.includes("data-img-edit"));
+    assert.ok(appJs.includes("data-img-move"));
+    assert.ok(appJs.includes("data-img-tile"));
+    assert.equal(appJs.includes("openImageCropModal"), false);
+    assert.equal(appJs.includes("offer-marquee-wrap"), false);
+    assert.equal(appJs.includes("offerRunwayGroupHtml"), false);
+
+    const stylesCss = fs.readFileSync(path.join(__dirname, "../public/styles.css"), "utf8");
+    assert.ok(stylesCss.includes("img[data-framed-img]"));
+  } finally {
+    global.fetch = prevFetch;
+    process.env.SUPABASE_URL = prevUrl;
+    process.env.SUPABASE_SECRET_KEY = prevSec;
     process.env.SUPABASE_JWKS_URL = prevJwks;
   }
 });

@@ -24,6 +24,8 @@ create table if not exists public.orders (
 
 alter table public.orders add column if not exists razorpay_payment_id text;
 alter table public.orders add column if not exists tracking_id text;
+alter table public.orders add column if not exists user_id uuid references auth.users(id);
+create index if not exists orders_user_id_idx on public.orders (user_id);
 
 -- Enforce integrity constraints and atomic payment deduplication
 do $$
@@ -48,10 +50,10 @@ create unique index if not exists orders_razorpay_payment_id_uidx
   on public.orders (razorpay_payment_id)
   where razorpay_payment_id is not null;
 
--- Grant explicit app_metadata admin role to the store owner account
-update auth.users
-set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role": "admin"}'::jsonb
-where lower(email) = 'sohamchandanshive9@gmail.com';
+-- Grant explicit app_metadata admin role to your store owner account (run once with your admin email):
+-- update auth.users
+-- set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role": "admin"}'::jsonb
+-- where lower(email) = 'admin@your-domain.example';
 
 alter table public.orders enable row level security;
 
@@ -197,33 +199,121 @@ create policy "Admins can delete products"
   to authenticated
   using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin');
 
--- Atomic stock decrement RPC executed server-side only after verified payment capture
+-- Atomic stock decrement RPC executed server-side only after verified payment capture.
+-- Uses FOR UPDATE row lock and reports oversold=true if stock < p_qty before clamping to 0.
+drop function if exists public.decrement_product_stock(text, int);
 create or replace function public.decrement_product_stock(p_slug text, p_qty int)
-returns integer
+returns jsonb
 language plpgsql
 security definer
 set search_path = public
 as $$
 declare
+  v_prev_stock integer;
   v_new_stock integer;
+  v_found boolean := false;
 begin
   if p_qty is null or p_qty <= 0 then
-    return null;
+    return jsonb_build_object('ok', false, 'slug', coalesce(p_slug, ''), 'reason', 'invalid_qty');
   end if;
 
-  update public.products
-  set stock = greatest(0, stock - p_qty),
-      updated_at = now()
+  select stock, true
+  into v_prev_stock, v_found
+  from public.products
   where slug = p_slug
-  returning stock into v_new_stock;
+  for update;
 
-  return v_new_stock;
+  if not v_found then
+    return jsonb_build_object('ok', false, 'slug', coalesce(p_slug, ''), 'reason', 'not_found');
+  end if;
+
+  v_new_stock := greatest(0, v_prev_stock - p_qty);
+
+  update public.products
+  set stock = v_new_stock,
+      updated_at = now()
+  where slug = p_slug;
+
+  return jsonb_build_object(
+    'ok', true,
+    'slug', p_slug,
+    'previous_stock', v_prev_stock,
+    'new_stock', v_new_stock,
+    'oversold', (v_prev_stock < p_qty)
+  );
 end;
 $$;
 
 revoke all on function public.decrement_product_stock(text, int) from public;
 revoke all on function public.decrement_product_stock(text, int) from anon, authenticated;
 grant execute on function public.decrement_product_stock(text, int) to service_role;
+
+-- 4b. Authoritative Pending Orders (stored at razorpay-create-order, promoted by verify/webhook)
+create table if not exists public.pending_orders (
+  razorpay_order_id text primary key,
+  order_id text unique not null,
+  user_id uuid references auth.users(id),
+  customer_name text not null,
+  email text not null,
+  phone text not null,
+  shipping_address text not null,
+  items jsonb not null default '[]'::jsonb,
+  subtotal numeric(10,2) not null,
+  discount_percent integer not null default 0,
+  discount_amount numeric(10,2) not null default 0,
+  coupon_code text,
+  total numeric(10,2) not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.pending_orders add column if not exists user_id uuid references auth.users(id);
+alter table public.pending_orders enable row level security;
+
+-- 4c. Distributed Rate Limiting Store & Atomic Window RPC (service_role only)
+create table if not exists public.rate_limits (
+  key text primary key,
+  hits integer not null default 1,
+  window_start timestamptz not null default now()
+);
+
+alter table public.rate_limits enable row level security;
+
+create or replace function public.check_rate_limit(p_key text, p_limit int, p_window_seconds int)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_hits integer;
+  v_now timestamptz := now();
+begin
+  if coalesce(trim(p_key), '') = '' or p_limit <= 0 or p_window_seconds <= 0 then
+    return false;
+  end if;
+
+  insert into public.rate_limits (key, hits, window_start)
+  values (p_key, 1, v_now)
+  on conflict (key) do update
+    set hits = case
+      when public.rate_limits.window_start < (v_now - make_interval(secs => p_window_seconds))
+        then 1
+      else public.rate_limits.hits + 1
+    end,
+    window_start = case
+      when public.rate_limits.window_start < (v_now - make_interval(secs => p_window_seconds))
+        then v_now
+      else public.rate_limits.window_start
+    end
+  returning hits into v_hits;
+
+  return v_hits <= p_limit;
+end;
+$$;
+
+revoke all on function public.check_rate_limit(text, int, int) from public;
+revoke all on function public.check_rate_limit(text, int, int) from anon, authenticated;
+grant execute on function public.check_rate_limit(text, int, int) to service_role;
 
 -- 5. Customer Support Tickets Table
 create table if not exists public.support_tickets (
@@ -315,3 +405,70 @@ create policy "Admins can delete product images"
     bucket_id = 'product-images'
     and coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin'
   );
+
+-- 7. Customer Profiles, Signup Auto-Provisioning & Order Ownership
+create table if not exists public.customer_profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  username text unique not null check (char_length(trim(username)) between 2 and 40),
+  email text not null,
+  phone text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.customer_profiles enable row level security;
+
+drop policy if exists "Customers view own profile" on public.customer_profiles;
+create policy "Customers view own profile"
+  on public.customer_profiles
+  for select
+  to authenticated
+  using (auth.uid() = id);
+
+drop policy if exists "Customers update own profile" on public.customer_profiles;
+create policy "Customers update own profile"
+  on public.customer_profiles
+  for update
+  to authenticated
+  using (auth.uid() = id)
+  with check (auth.uid() = id);
+
+drop policy if exists "Admins view all profiles" on public.customer_profiles;
+create policy "Admins view all profiles"
+  on public.customer_profiles
+  for select
+  to authenticated
+  using (coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin');
+
+create or replace function public.handle_new_customer()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.customer_profiles (id, username, email)
+  values (
+    new.id,
+    coalesce(
+      nullif(trim(new.raw_user_meta_data ->> 'username'), ''),
+      split_part(new.email, '@', 1) || '_' || left(new.id::text, 4)
+    ),
+    lower(new.email)
+  )
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_customer();
+
+drop policy if exists "Customers view own orders" on public.orders;
+create policy "Customers view own orders"
+  on public.orders
+  for select
+  to authenticated
+  using (auth.uid() = user_id);

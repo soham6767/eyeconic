@@ -212,27 +212,26 @@ input[type="checkbox"].accent-primary:checked::before {
   border-radius: 2px;
 }
 
-/* Infinite Flowing Offer Runway Marquee */
-@keyframes offerMarqueeFlow {
-  0% { transform: translateX(0); }
-  100% { transform: translateX(-50%); }
+/* Non-Destructive Admin Image Framing (zoom & focal position) */
+img[data-framed-img] {
+  transform: scale(var(--frame-zoom, 1)) !important;
+  transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.offer-marquee-track {
-  display: flex;
-  width: max-content;
-  animation: offerMarqueeFlow 28s linear infinite;
-  will-change: transform;
+.product-card:hover img[data-framed-img],
+.group:hover img[data-framed-img] {
+  transform: scale(calc(var(--frame-zoom, 1) * 1.05)) !important;
 }
 
-.offer-marquee-wrap:hover .offer-marquee-track {
-  animation-play-state: paused;
+/* PDP Mobile Swipe Gallery Dots */
+#pdpGalleryPagination .swiper-pagination-bullet {
+  background: #EEE2D4;
+  opacity: 0.65;
 }
 
-.offer-marquee-group {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
+#pdpGalleryPagination .swiper-pagination-bullet-active {
+  background: #471D1F;
+  opacity: 1;
 }
 
 /* Policy Content Styling */

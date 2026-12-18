@@ -4,7 +4,7 @@ const {
   resolveRequestOrigin,
   verifyRequestOrigin,
   getClientIp,
-  checkRateLimit,
+  checkRateLimitDistributed,
   safeJsonParse,
   stripControlChars,
   normalizeIndianPhone,
@@ -31,7 +31,7 @@ exports.handler = async (event) => {
   }
 
   const clientIp = getClientIp(event);
-  if (!checkRateLimit(clientIp, "track-order", 20, 60 * 1000)) {
+  if (!(await checkRateLimitDistributed(clientIp, "track-order", 20, 60 * 1000))) {
     return jsonResponse(429, { error: "Too many tracking attempts. Please wait a minute and try again." }, requestOrigin);
   }
 

@@ -5,6 +5,9 @@ const {
   safeJsonParse,
   getSupabaseServerConfig,
   decrementOrderStock,
+  flagOrderOversellReview,
+  getPendingOrderByRazorpayId,
+  deletePendingOrder,
   saveOrderIdempotently,
   sendServerOrderEmail
 } = require("./_security");
@@ -68,24 +71,66 @@ exports.handler = async (event) => {
   }
 
   const notes = (payment.notes && typeof payment.notes === "object" ? payment.notes : {});
-  const orderItems = parseCompactItems(notes.items_compact);
-  const orderId = String(notes.eyeconic_order_id || `EYE-${String(payment.order_id || payment.id).slice(-10).toUpperCase()}`);
-  const subtotal = Number(notes.subtotal || (Number(payment.amount) / 100).toFixed(2));
-  const discountPercent = Math.max(0, Math.min(100, Number(notes.discount_percent || 0)));
-  const total = Number((Number(payment.amount) / 100).toFixed(2));
-  const discountAmount = Math.max(0, Number((subtotal - total).toFixed(2)));
+  const pendingOrder = await getPendingOrderByRazorpayId(payment.order_id);
+
+  const paidRupees = Number((Number(payment.amount) / 100).toFixed(2));
+  const rawNotesSubtotal = Number(notes.subtotal);
+  const rawNotesDiscount = Number(notes.discount_percent);
+
+  const orderItems =
+    pendingOrder && Array.isArray(pendingOrder.items) && pendingOrder.items.length > 0
+      ? pendingOrder.items
+      : parseCompactItems(notes.items_compact);
+
+  const orderId = String(
+    (pendingOrder && pendingOrder.order_id) ||
+      notes.eyeconic_order_id ||
+      `EYE-${String(payment.order_id || payment.id).slice(-10).toUpperCase()}`
+  );
+
+  const subtotal =
+    pendingOrder && Number.isFinite(Number(pendingOrder.subtotal))
+      ? Number(pendingOrder.subtotal)
+      : Number.isFinite(rawNotesSubtotal) && rawNotesSubtotal > 0
+        ? rawNotesSubtotal
+        : paidRupees;
+
+  const discountPercent =
+    pendingOrder && Number.isFinite(Number(pendingOrder.discount_percent))
+      ? Math.max(0, Math.min(100, Number(pendingOrder.discount_percent)))
+      : Number.isFinite(rawNotesDiscount)
+        ? Math.max(0, Math.min(100, rawNotesDiscount))
+        : 0;
+
+  const total =
+    pendingOrder && Number.isFinite(Number(pendingOrder.total))
+      ? Number(pendingOrder.total)
+      : paidRupees;
+
+  const discountAmount =
+    pendingOrder && Number.isFinite(Number(pendingOrder.discount_amount))
+      ? Number(pendingOrder.discount_amount)
+      : Math.max(0, Number((subtotal - total).toFixed(2)));
 
   const orderPayload = {
     order_id: orderId,
-    customer_name: String(notes.customer_name || "Razorpay Customer").slice(0, 100),
-    email: String(notes.customer_email || payment.email || "unknown@eyeconic.store").slice(0, 150),
-    phone: String(notes.customer_phone || payment.contact || "0000000000").slice(0, 25),
-    shipping_address: String(notes.shipping_address || "Recorded via Razorpay Webhook").slice(0, 500),
+    user_id: (pendingOrder && pendingOrder.user_id) || null,
+    customer_name: String((pendingOrder && pendingOrder.customer_name) || notes.customer_name || "Razorpay Customer").slice(0, 100),
+    email: String((pendingOrder && pendingOrder.email) || notes.customer_email || payment.email || "unknown@eyeconic.store").slice(0, 150),
+    phone: String((pendingOrder && pendingOrder.phone) || notes.customer_phone || payment.contact || "0000000000").slice(0, 25),
+    shipping_address: String(
+      (pendingOrder && pendingOrder.shipping_address) || notes.shipping_address || "Recorded via Razorpay Webhook"
+    ).slice(0, 500),
     items: orderItems,
     subtotal,
     discount_percent: discountPercent,
     discount_amount: discountAmount,
-    coupon_code: notes.coupon_code ? String(notes.coupon_code) : null,
+    coupon_code:
+      pendingOrder && pendingOrder.coupon_code !== undefined
+        ? pendingOrder.coupon_code
+        : notes.coupon_code
+          ? String(notes.coupon_code)
+          : null,
     total,
     payment_method: `Razorpay Paid (${payment.id})`,
     status: "Payment Verified (Razorpay) — Preparing for Dispatch (2–3 working days)"
@@ -94,9 +139,14 @@ exports.handler = async (event) => {
   try {
     const dbSave = await saveOrderIdempotently(orderPayload, payment.id);
     if (!dbSave.deduplicated) {
-      await decrementOrderStock(orderItems);
+      const stockResult = await decrementOrderStock(orderItems);
+      const oversellNote = await flagOrderOversellReview(orderPayload.order_id, stockResult);
+      if (oversellNote) {
+        orderPayload.tracking_note = oversellNote;
+      }
       await sendServerOrderEmail(orderPayload);
     }
+    await deletePendingOrder(payment.order_id);
     return jsonResponse(200, { received: true, saved: true, deduplicated: Boolean(dbSave.deduplicated) });
   } catch {
     return jsonResponse(500, { error: "Webhook persistence failed" });

@@ -133,12 +133,31 @@ function verifyRequestOrigin(event) {
 
 function getClientIp(event) {
   const headers = (event && event.headers) || {};
-  const nfIp = headers["x-nf-client-connection-ip"];
+  const lowerHeaders = {};
+  for (const [k, v] of Object.entries(headers)) {
+    lowerHeaders[String(k).toLowerCase()] = v;
+  }
+  const nfIp =
+    lowerHeaders["x-nf-client-connection-ip"] ||
+    lowerHeaders["client-ip"] ||
+    lowerHeaders["cf-connecting-ip"];
   if (nfIp) {
-    return String(nfIp).split(",")[0].trim().slice(0, 64);
+    const candidate = String(nfIp).split(",")[0].trim().slice(0, 64);
+    if (candidate) return candidate;
+  }
+  const xff = lowerHeaders["x-forwarded-for"];
+  if (xff) {
+    const candidate = String(xff).split(",")[0].trim().slice(0, 64);
+    if (candidate) return candidate;
   }
   if (isDevMode() && event && event.remoteIp) {
     return String(event.remoteIp).slice(0, 64);
+  }
+  const ua = String(lowerHeaders["user-agent"] || "").slice(0, 80);
+  const origin = String(lowerHeaders["origin"] || lowerHeaders["referer"] || "").slice(0, 80);
+  if (ua || origin) {
+    const tag = crypto.createHash("sha256").update(`${ua}|${origin}`).digest("hex").slice(0, 16);
+    return `anon-${tag}`;
   }
   return "unknown";
 }
@@ -161,6 +180,46 @@ function checkRateLimit(clientIp, bucket, limit = 25, windowMs = 60 * 1000) {
     }
   }
   return true;
+}
+
+async function checkRateLimitDistributed(clientIp, bucket, limit = 25, windowMs = 60 * 1000) {
+  const localAllowed = checkRateLimit(clientIp, bucket, limit, windowMs);
+  if (!localAllowed) {
+    return false;
+  }
+
+  const { url, serviceKey } = getSupabaseServerConfig();
+  if (!serviceKey) {
+    return true;
+  }
+
+  const key = `${bucket}:${clientIp}`.slice(0, 160);
+  const windowSeconds = Math.max(1, Math.ceil(windowMs / 1000));
+  try {
+    const res = await fetch(`${url}/rest/v1/rpc/check_rate_limit`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`
+      },
+      body: JSON.stringify({
+        p_key: key,
+        p_limit: limit,
+        p_window_seconds: windowSeconds
+      })
+    });
+    if (!res.ok) {
+      return localAllowed;
+    }
+    const allowed = await res.json().catch(() => null);
+    if (typeof allowed === "boolean") {
+      return allowed;
+    }
+    return localAllowed;
+  } catch {
+    return localAllowed;
+  }
 }
 
 function safeJsonParse(rawText) {
@@ -493,7 +552,8 @@ async function fetchJwksKeys(jwksUrl, forceRefresh = false) {
   return keys;
 }
 
-async function verifyJwtWithJwks(token, jwksUrl, expectedIssuer) {
+async function verifyJwtWithJwks(token, jwksUrl, expectedIssuer, options = {}) {
+  const requireAdminRole = options.requireAdminRole !== false;
   const parts = String(token || "").split(".");
   if (parts.length !== 3) return { handled: false };
 
@@ -506,29 +566,63 @@ async function verifyJwtWithJwks(token, jwksUrl, expectedIssuer) {
     return { handled: true, ok: false, statusCode: 401, error: "Malformed JWT token" };
   }
 
-  if (!header || !payload || typeof payload.exp !== "number") {
+  if (!header || typeof header !== "object" || !payload || typeof payload !== "object" || typeof payload.exp !== "number") {
     return { handled: true, ok: false, statusCode: 401, error: "Invalid JWT claims" };
   }
   if (Date.now() >= payload.exp * 1000) {
-    return { handled: true, ok: false, statusCode: 401, error: "Admin session expired" };
+    return { handled: true, ok: false, statusCode: 401, error: "Session expired" };
   }
-  if (expectedIssuer && payload.iss && String(payload.iss).replace(/\/+$/, "") !== expectedIssuer.replace(/\/+$/, "")) {
-    return { handled: true, ok: false, statusCode: 401, error: "Token issuer mismatch" };
+  if (payload.nbf !== undefined) {
+    if (typeof payload.nbf !== "number" || Date.now() < payload.nbf * 1000) {
+      return { handled: true, ok: false, statusCode: 401, error: "Session not active yet" };
+    }
+  }
+  if (expectedIssuer) {
+    const normalizedExpected = String(expectedIssuer).replace(/\/+$/, "");
+    const normalizedIss = payload.iss ? String(payload.iss).replace(/\/+$/, "") : "";
+    if (!normalizedIss || normalizedIss !== normalizedExpected) {
+      return { handled: true, ok: false, statusCode: 401, error: "Token issuer invalid or missing" };
+    }
+  }
+  const audOk = payload.aud === "authenticated" || (Array.isArray(payload.aud) && payload.aud.includes("authenticated"));
+  if (!audOk) {
+    return { handled: true, ok: false, statusCode: 401, error: "Invalid JWT audience" };
+  }
+
+  const headerAlg = String(header.alg || "").toUpperCase();
+  if (!headerAlg || headerAlg === "NONE") {
+    return { handled: true, ok: false, statusCode: 401, error: "Unsupported JWT algorithm" };
   }
 
   let keys = await fetchJwksKeys(jwksUrl, false);
-  let jwk = keys.find((k) => (header.kid ? k.kid === header.kid : true));
+  if (keys.length === 0 && headerAlg === "HS256") {
+    return { handled: false };
+  }
+  if (headerAlg !== "ES256" && headerAlg !== "RS256") {
+    return { handled: true, ok: false, statusCode: 401, error: "Unsupported JWT algorithm" };
+  }
+
+  const hasKids = keys.some((k) => Boolean(k && k.kid));
+  if (hasKids && !header.kid) {
+    return { handled: true, ok: false, statusCode: 401, error: "Missing JWT key ID" };
+  }
+
+  let jwk = keys.find((k) => (header.kid ? k && k.kid === header.kid : Boolean(k)));
   if (!jwk && header.kid) {
     keys = await fetchJwksKeys(jwksUrl, true);
-    jwk = keys.find((k) => k.kid === header.kid);
+    jwk = keys.find((k) => k && k.kid === header.kid);
   }
   if (!jwk) {
     return { handled: true, ok: false, statusCode: 401, error: "Signing key not found in JWKS" };
   }
 
-  const alg = String(header.alg || jwk.alg || "").toUpperCase();
-  if (alg !== "ES256" && alg !== "RS256") {
-    return { handled: false };
+  const jwkAlg = String(jwk.alg || "").toUpperCase();
+  if (jwkAlg && jwkAlg !== headerAlg) {
+    return { handled: true, ok: false, statusCode: 401, error: "JWT algorithm mismatch" };
+  }
+  const ktyOk = (headerAlg === "ES256" && jwk.kty === "EC") || (headerAlg === "RS256" && jwk.kty === "RSA");
+  if (!ktyOk) {
+    return { handled: true, ok: false, statusCode: 401, error: "JWT key type mismatch" };
   }
 
   try {
@@ -536,7 +630,7 @@ async function verifyJwtWithJwks(token, jwksUrl, expectedIssuer) {
     const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`, "utf8");
     const sigBuf = decodeBase64UrlToBuffer(parts[2]);
     const verified =
-      alg === "ES256"
+      headerAlg === "ES256"
         ? crypto.verify("sha256", signingInput, { key: publicKey, dsaEncoding: "ieee-p1363" }, sigBuf)
         : crypto.verify("sha256", signingInput, publicKey, sigBuf);
 
@@ -547,14 +641,17 @@ async function verifyJwtWithJwks(token, jwksUrl, expectedIssuer) {
     return { handled: true, ok: false, statusCode: 401, error: "JWT signature verification failed" };
   }
 
-  const role = payload.app_metadata && payload.app_metadata.role;
-  if (role !== "admin") {
-    return { handled: true, ok: false, statusCode: 403, error: "Admin role required" };
+  if (requireAdminRole) {
+    const role = payload.app_metadata && payload.app_metadata.role;
+    if (role !== "admin") {
+      return { handled: true, ok: false, statusCode: 403, error: "Admin role required" };
+    }
   }
-  return { handled: true, ok: true, user: payload };
+  const normalizedUser = { ...payload, id: payload.id || payload.sub || null };
+  return { handled: true, ok: true, user: normalizedUser };
 }
 
-async function verifySupabaseAdmin(authHeader) {
+async function verifySupabaseUser(authHeader) {
   const match = /^Bearer\s+(\S+)$/i.exec(String(authHeader || "").trim());
   if (!match) {
     return { ok: false, statusCode: 401, error: "Missing authorization token" };
@@ -568,7 +665,7 @@ async function verifySupabaseAdmin(authHeader) {
 
   if (token.split(".").length === 3 && jwksUrl) {
     try {
-      const jwksResult = await verifyJwtWithJwks(token, jwksUrl, `${url}/auth/v1`);
+      const jwksResult = await verifyJwtWithJwks(token, jwksUrl, `${url}/auth/v1`, { requireAdminRole: false });
       if (jwksResult.handled) {
         return jwksResult.ok
           ? { ok: true, user: jwksResult.user }
@@ -588,29 +685,42 @@ async function verifySupabaseAdmin(authHeader) {
       }
     });
     if (!res.ok) {
-      return { ok: false, statusCode: 401, error: "Invalid or expired admin session" };
+      return { ok: false, statusCode: 401, error: "Invalid or expired user session" };
     }
     const user = await res.json().catch(() => null);
-    const role = user && user.app_metadata && user.app_metadata.role;
-    if (role !== "admin") {
-      return { ok: false, statusCode: 403, error: "Admin role required" };
+    if (!user || (!user.id && !user.sub)) {
+      return { ok: false, statusCode: 401, error: "Invalid user session" };
     }
-    return { ok: true, user };
+    return { ok: true, user: { ...user, id: user.id || user.sub } };
   } catch {
-    return { ok: false, statusCode: 503, error: "Unable to verify admin session" };
+    return { ok: false, statusCode: 503, error: "Unable to verify user session" };
   }
+}
+
+async function verifySupabaseAdmin(authHeader) {
+  const userCheck = await verifySupabaseUser(authHeader);
+  if (!userCheck.ok) {
+    return userCheck;
+  }
+  const role = userCheck.user && userCheck.user.app_metadata && userCheck.user.app_metadata.role;
+  if (role !== "admin") {
+    return { ok: false, statusCode: 403, error: "Admin role required" };
+  }
+  return userCheck;
 }
 
 async function decrementOrderStock(items) {
   if (!Array.isArray(items) || items.length === 0) {
-    return { decremented: 0 };
+    return { decremented: 0, oversoldItems: [], errors: [] };
   }
   const { url, serviceKey } = getSupabaseServerConfig();
   if (!serviceKey) {
-    return { decremented: 0 };
+    return { decremented: 0, oversoldItems: [], errors: ["Missing service role key"] };
   }
 
   let decremented = 0;
+  const oversoldItems = [];
+  const errors = [];
   for (const item of items) {
     if (!item || typeof item.slug !== "string") continue;
     const slug = item.slug.trim();
@@ -626,10 +736,148 @@ async function decrementOrderStock(items) {
         },
         body: JSON.stringify({ p_slug: slug, p_qty: qty })
       });
-      if (res.ok) decremented += 1;
+      if (!res.ok) {
+        errors.push(`${slug} (HTTP ${res.status})`);
+        continue;
+      }
+      const data = await res.json().catch(() => null);
+      if (data && typeof data === "object" && !Array.isArray(data)) {
+        if (data.ok === false) {
+          errors.push(`${slug} (${data.reason || "decrement failed"})`);
+        } else {
+          decremented += 1;
+          if (data.oversold) {
+            oversoldItems.push({
+              slug,
+              qty,
+              previousStock: Number(data.previous_stock ?? 0),
+              newStock: Number(data.new_stock ?? 0)
+            });
+          }
+        }
+      } else {
+        decremented += 1;
+      }
+    } catch (err) {
+      errors.push(`${slug} (${(err && err.message) || "network error"})`);
+    }
+  }
+  return { decremented, oversoldItems, errors };
+}
+
+async function flagOrderOversellReview(orderId, stockResult) {
+  if (!orderId || !stockResult) return null;
+  const oversold = Array.isArray(stockResult.oversoldItems) ? stockResult.oversoldItems : [];
+  const errors = Array.isArray(stockResult.errors) ? stockResult.errors : [];
+  if (oversold.length === 0 && errors.length === 0) return null;
+
+  const parts = [];
+  if (oversold.length > 0) {
+    parts.push(
+      "Insufficient stock on: " +
+        oversold.map((it) => `${it.slug} (wanted ${it.qty}, had ${it.previousStock})`).join(", ")
+    );
+  }
+  if (errors.length > 0) {
+    parts.push("Stock update errors: " + errors.join(", "));
+  }
+  const note = `[OVERSELL REVIEW] ${parts.join("; ")}`.slice(0, 480);
+
+  const { url, serviceKey } = getSupabaseServerConfig();
+  if (serviceKey) {
+    try {
+      await fetch(`${url}/rest/v1/orders?order_id=eq.${encodeURIComponent(orderId)}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          Prefer: "return=minimal"
+        },
+        body: JSON.stringify({ tracking_note: note })
+      });
     } catch {}
   }
-  return { decremented };
+  return note;
+}
+
+async function savePendingOrder(pendingPayload) {
+  const { url, serviceKey } = getSupabaseServerConfig();
+  if (!serviceKey) {
+    throw new Error("SUPABASE_SERVICE_ROLE_KEY is not configured");
+  }
+  let res = await fetch(`${url}/rest/v1/pending_orders?on_conflict=razorpay_order_id`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      apikey: serviceKey,
+      Authorization: `Bearer ${serviceKey}`,
+      Prefer: "resolution=merge-duplicates,return=minimal"
+    },
+    body: JSON.stringify(pendingPayload)
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null);
+    if (errBody && errBody.code === "PGRST204" && Object.prototype.hasOwnProperty.call(pendingPayload, "user_id")) {
+      const { user_id, ...fallbackPayload } = pendingPayload;
+      res = await fetch(`${url}/rest/v1/pending_orders?on_conflict=razorpay_order_id`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          Prefer: "resolution=merge-duplicates,return=minimal"
+        },
+        body: JSON.stringify(fallbackPayload)
+      });
+      if (res.ok) return { saved: true };
+    }
+    throw new Error((errBody && errBody.message) || `Pending order save failed (${res.status})`);
+  }
+  return { saved: true };
+}
+
+async function getPendingOrderByRazorpayId(razorpayOrderId) {
+  if (!razorpayOrderId) return null;
+  const { url, serviceKey } = getSupabaseServerConfig();
+  if (!serviceKey) return null;
+  try {
+    const res = await fetch(
+      `${url}/rest/v1/pending_orders?razorpay_order_id=eq.${encodeURIComponent(String(razorpayOrderId).trim())}&select=*&limit=1`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`
+        }
+      }
+    );
+    if (!res.ok) return null;
+    const rows = await res.json().catch(() => []);
+    return Array.isArray(rows) && rows[0] ? rows[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+async function deletePendingOrder(razorpayOrderId) {
+  if (!razorpayOrderId) return;
+  const { url, serviceKey } = getSupabaseServerConfig();
+  if (!serviceKey) return;
+  try {
+    await fetch(
+      `${url}/rest/v1/pending_orders?razorpay_order_id=eq.${encodeURIComponent(String(razorpayOrderId).trim())}`,
+      {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`
+        }
+      }
+    );
+  } catch {}
 }
 
 async function saveOrderIdempotently(orderPayload, razorpayPaymentId) {
@@ -644,17 +892,26 @@ async function saveOrderIdempotently(orderPayload, razorpayPaymentId) {
     Authorization: `Bearer ${serviceKey}`
   };
 
-  // Check existing payment or order_id first to prevent duplicates gracefully
-  const paymentMethodLabel = orderPayload.payment_method;
-  const dupFilter = `or=(order_id.eq.${encodeURIComponent(orderPayload.order_id)},payment_method.eq.${encodeURIComponent(paymentMethodLabel)})`;
-  const existingRes = await fetch(`${url}/rest/v1/orders?${dupFilter}&select=order_id&limit=1`, {
+  // Query order_id and razorpay_payment_id (never payment_method, whose parentheses break PostgREST or=())
+  const filters = [`order_id.eq.${encodeURIComponent(orderPayload.order_id)}`];
+  if (razorpayPaymentId) {
+    filters.push(`razorpay_payment_id.eq.${encodeURIComponent(String(razorpayPaymentId).trim())}`);
+  }
+  const dupFilter = filters.length > 1 ? `or=(${filters.join(",")})` : filters[0];
+  let existingRes = await fetch(`${url}/rest/v1/orders?${dupFilter}&select=order_id&limit=1`, {
     method: "GET",
     headers
   });
+  if (!existingRes.ok && razorpayPaymentId) {
+    existingRes = await fetch(
+      `${url}/rest/v1/orders?order_id=eq.${encodeURIComponent(orderPayload.order_id)}&select=order_id&limit=1`,
+      { method: "GET", headers }
+    );
+  }
   if (existingRes.ok) {
     const existingRows = await existingRes.json().catch(() => []);
     if (Array.isArray(existingRows) && existingRows.length > 0) {
-      return { saved: true, deduplicated: true };
+      return { saved: true, deduplicated: true, order_id: existingRows[0].order_id };
     }
   }
 
@@ -674,13 +931,28 @@ async function saveOrderIdempotently(orderPayload, razorpayPaymentId) {
 
   if (!insertRes.ok) {
     const errBody = await insertRes.json().catch(() => null);
-    // Fallback if database hasn't added optional razorpay_payment_id column yet
-    if (errBody && errBody.code === "PGRST204" && razorpayPaymentId) {
+    // Fallback if database hasn't added optional razorpay_payment_id or user_id columns yet
+    if (errBody && errBody.code === "PGRST204") {
+      const stripped = { ...orderPayload };
+      if (String(errBody.message || "").includes("user_id")) {
+        delete stripped.user_id;
+      }
+      const nextBody = String(errBody.message || "").includes("razorpay_payment_id") || !razorpayPaymentId
+        ? stripped
+        : { ...stripped, razorpay_payment_id: razorpayPaymentId };
       insertRes = await fetch(`${url}/rest/v1/orders`, {
         method: "POST",
         headers: { ...headers, Prefer: "return=minimal" },
-        body: JSON.stringify(orderPayload)
+        body: JSON.stringify(nextBody)
       });
+      if (!insertRes.ok && insertRes.status !== 409) {
+        const { user_id, ...minimalOrder } = orderPayload;
+        insertRes = await fetch(`${url}/rest/v1/orders`, {
+          method: "POST",
+          headers: { ...headers, Prefer: "return=minimal" },
+          body: JSON.stringify(minimalOrder)
+        });
+      }
       if (insertRes.ok || insertRes.status === 409) {
         return { saved: true, deduplicated: insertRes.status === 409 };
       }
@@ -689,6 +961,11 @@ async function saveOrderIdempotently(orderPayload, razorpayPaymentId) {
   }
 
   return { saved: true, deduplicated: false };
+}
+
+function formatInrAmount(value, fallback = "N/A") {
+  const num = Number(value);
+  return Number.isFinite(num) ? `Rs.${num.toFixed(2)}` : fallback;
 }
 
 async function sendServerOrderEmail(order) {
@@ -700,27 +977,52 @@ async function sendServerOrderEmail(order) {
   }
 
   try {
-    const itemLines = (order.items || [])
-      .map((it) => `- ${it.qty}x ${it.name} (Rs.${Number(it.lineTotal || it.price * it.qty).toFixed(2)})`)
-      .join("\n");
+    const rawItems = Array.isArray(order.items) ? order.items : [];
+    const itemLines = rawItems.length
+      ? rawItems
+          .map((it) => {
+            const rawLine = it && it.lineTotal !== undefined ? Number(it.lineTotal) : Number(it && it.price) * Number(it && it.qty);
+            const priceLabel = Number.isFinite(rawLine) ? `Rs.${rawLine.toFixed(2)}` : "See payment record";
+            return `- ${it.qty}x ${it.name} (${priceLabel})`;
+          })
+          .join("\n")
+      : "- Items metadata unavailable (see Razorpay dashboard)";
+
+    const oversellBanner = order.tracking_note && String(order.tracking_note).includes("[OVERSELL REVIEW]")
+      ? `\nACTION REQUIRED: ${order.tracking_note}\n`
+      : "";
+
+    const discountPct = Number.isFinite(Number(order.discount_percent)) ? Number(order.discount_percent) : 0;
+    const totalLabel = formatInrAmount(order.total, "See Razorpay");
 
     const textBody = [
       `New Verified Eyeconic Order: ${order.order_id}`,
-      ``,
+      oversellBanner,
       `Customer: ${order.customer_name}`,
-      `Email: ${order.email}`,
-      `Phone: ${order.phone}`,
-      `Address: ${order.shipping_address}`,
+      `Email: ${order.email || "N/A"}`,
+      `Phone: ${order.phone || "N/A"}`,
+      `Address: ${order.shipping_address || "N/A"}`,
       ``,
       `Items:`,
       itemLines,
       ``,
-      `Subtotal: Rs.${Number(order.subtotal).toFixed(2)}`,
-      `Discount: ${order.discount_percent}% (${order.coupon_code || "NONE"}) - Rs.${Number(order.discount_amount || 0).toFixed(2)}`,
-      `Total Paid: Rs.${Number(order.total).toFixed(2)}`,
+      `Subtotal: ${formatInrAmount(order.subtotal)}`,
+      `Discount: ${discountPct}% (${order.coupon_code || "NONE"}) - ${formatInrAmount(order.discount_amount ?? 0)}`,
+      `Total Paid: ${totalLabel}`,
       `Payment: ${order.payment_method}`,
       `Status: ${order.status}`
     ].join("\n");
+
+    const subjectPrefix = oversellBanner ? "[OVERSELL REVIEW] " : "";
+    const emailPayload = {
+      from: fromEmail,
+      to: [toEmail],
+      subject: `${subjectPrefix}New Eyeconic Order ${order.order_id} - ${totalLabel}`,
+      text: textBody
+    };
+    if (order.email && String(order.email).includes("@")) {
+      emailPayload.reply_to = order.email;
+    }
 
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -728,13 +1030,7 @@ async function sendServerOrderEmail(order) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`
       },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [toEmail],
-        reply_to: order.email,
-        subject: `New Eyeconic Order ${order.order_id} - Rs.${Number(order.total).toFixed(2)}`,
-        text: textBody
-      })
+      body: JSON.stringify(emailPayload)
     });
     return { sent: res.ok };
   } catch {
@@ -749,6 +1045,7 @@ module.exports = {
   verifyRequestOrigin,
   getClientIp,
   checkRateLimit,
+  checkRateLimitDistributed,
   safeJsonParse,
   stripControlChars,
   normalizeIndianPhone,
@@ -759,8 +1056,13 @@ module.exports = {
   signOrderToken,
   verifyOrderToken,
   getSupabaseServerConfig,
+  verifySupabaseUser,
   verifySupabaseAdmin,
   decrementOrderStock,
+  flagOrderOversellReview,
+  savePendingOrder,
+  getPendingOrderByRazorpayId,
+  deletePendingOrder,
   saveOrderIdempotently,
   sendServerOrderEmail
 };
