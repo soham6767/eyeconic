@@ -1,4 +1,9 @@
 const crypto = require("crypto");
+const Razorpay = require("razorpay");
+const {
+  validatePaymentVerification,
+  validateWebhookSignature
+} = require("razorpay/dist/utils/razorpay-utils");
 
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_LINE_ITEMS = 50;
@@ -1038,6 +1043,13 @@ async function sendServerOrderEmail(order) {
   }
 }
 
+function createRazorpayClient(keyId, keySecret) {
+  return new Razorpay({
+    key_id: String(keyId || "").trim(),
+    key_secret: String(keySecret || "").trim()
+  });
+}
+
 module.exports = {
   isDevMode,
   jsonResponse,
@@ -1064,5 +1076,8 @@ module.exports = {
   getPendingOrderByRazorpayId,
   deletePendingOrder,
   saveOrderIdempotently,
-  sendServerOrderEmail
+  sendServerOrderEmail,
+  createRazorpayClient,
+  validatePaymentVerification,
+  validateWebhookSignature
 };

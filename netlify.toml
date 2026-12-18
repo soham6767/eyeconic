@@ -5,6 +5,17 @@
 [functions]
   directory = "netlify/functions"
 
+# Standard REST aliases for Razorpay checkout endpoints
+[[redirects]]
+  from = "/api/create-order"
+  to = "/.netlify/functions/razorpay-create-order"
+  status = 200
+
+[[redirects]]
+  from = "/api/verify-payment"
+  to = "/.netlify/functions/razorpay-verify-payment"
+  status = 200
+
 # Client-side SPA fallback (all non-public backend/schema/test files live outside public/)
 [[redirects]]
   from = "/*"

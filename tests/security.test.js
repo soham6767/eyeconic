@@ -215,6 +215,7 @@ test("create-order requires customer auth, enforces live server pricing, stores 
   const prevSec = process.env.RAZORPAY_KEY_SECRET;
   const prevSupa = process.env.SUPABASE_SECRET_KEY;
   const prevFetch = global.fetch;
+  const prevCreateRzpClient = security.createRazorpayClient;
 
   process.env.RAZORPAY_KEY_ID = TEST_KEY_ID;
   process.env.RAZORPAY_KEY_SECRET = TEST_SECRET;
@@ -240,18 +241,20 @@ test("create-order requires customer auth, enforces live server pricing, stores 
       pendingOrderBody = JSON.parse(opts.body);
       return { ok: true, status: 201, json: async () => ({}) };
     }
-    assert.equal(url, "https://api.razorpay.com/v1/orders");
-    razorpayRequestBody = JSON.parse(opts.body);
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({
-        id: "order_TEST1234567890",
-        amount: razorpayRequestBody.amount,
-        currency: "INR"
-      })
-    };
+    throw new Error(`Unexpected fetch URL: ${url}`);
   };
+  security.createRazorpayClient = () => ({
+    orders: {
+      create: async (payload) => {
+        razorpayRequestBody = payload;
+        return {
+          id: "order_TEST1234567890",
+          amount: payload.amount,
+          currency: "INR"
+        };
+      }
+    }
+  });
 
   try {
     const validPayload = JSON.stringify({
@@ -297,12 +300,48 @@ test("create-order requires customer auth, enforces live server pricing, stores 
     assert.equal(pendingOrderBody.items.length, 1);
     assert.equal(pendingOrderBody.items[0].slug, "star-promise-necklace");
     assert.equal(pendingOrderBody.shipping_address, "221B Baker Street, Mumbai, Maharashtra - 400001");
+    assert.equal(data.order_id, "order_TEST1234567890");
+    assert.equal(data.razorpayOrderId, "order_TEST1234567890");
     assert.equal(data.amount, 19900);
     assert.ok(data.orderToken);
     const decodedToken = security.verifyOrderToken(data.orderToken, security.getOrderTokenSecret(TEST_SECRET));
     assert.equal(decodedToken.valid, true);
     assert.equal(decodedToken.data.userId, "cust-uuid-1");
+
+    security.createRazorpayClient = () => ({
+      orders: {
+        create: async () => {
+          const err = new Error("Authentication failed");
+          err.statusCode = 401;
+          err.error = { description: "Authentication failed" };
+          throw err;
+        }
+      }
+    });
+    const authFailRes = await createOrderFn.handler({
+      httpMethod: "POST",
+      headers: {
+        origin: TRUSTED_ORIGIN,
+        authorization: "Bearer valid-customer-jwt",
+        "x-nf-client-connection-ip": "10.0.0.1"
+      },
+      body: JSON.stringify({
+        items: [{ slug: "star-promise-necklace", qty: 1 }],
+        customer: {
+          name: "Test Buyer",
+          email: "buyer@example.com",
+          phone: "9876543210",
+          street: "221B Baker Street",
+          city: "Mumbai",
+          state: "Maharashtra",
+          pincode: "400001"
+        }
+      })
+    });
+    assert.equal(authFailRes.statusCode, 401);
+    assert.equal(JSON.parse(authFailRes.body).error, "Razorpay authentication failed. Verify API credentials.");
   } finally {
+    security.createRazorpayClient = prevCreateRzpClient;
     global.fetch = prevFetch;
     process.env.RAZORPAY_KEY_ID = prevId;
     process.env.RAZORPAY_KEY_SECRET = prevSec;
@@ -316,6 +355,7 @@ test("verify-payment requires captured status, persists atomically, and decremen
   const prevSupaKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const prevSupaSecretKey = process.env.SUPABASE_SECRET_KEY;
   const prevFetch = global.fetch;
+  const prevCreateRzpClient = security.createRazorpayClient;
 
   process.env.RAZORPAY_KEY_ID = TEST_KEY_ID;
   process.env.RAZORPAY_KEY_SECRET = TEST_SECRET;
@@ -359,19 +399,26 @@ test("verify-payment requires captured status, persists atomically, and decremen
     .update(`${rzpOrderId}|${rzpPaymentId}`)
     .digest("hex");
 
-  global.fetch = async (url, opts) => {
+  global.fetch = async (url) => {
     if (String(url).includes("/rest/v1/rpc/check_rate_limit")) {
       return { ok: true, status: 200, json: async () => true };
     }
-    if (url.endsWith(`/payments/${rzpPaymentId}`)) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ id: rzpPaymentId, order_id: rzpOrderId, amount: 19900, currency: "INR", status: "authorized" })
-      };
-    }
-    return { ok: false, status: 400, json: async () => ({ status: "failed" }) };
+    throw new Error(`Unexpected fetch URL: ${url}`);
   };
+  security.createRazorpayClient = () => ({
+    payments: {
+      fetch: async () => ({
+        id: rzpPaymentId,
+        order_id: rzpOrderId,
+        amount: 19900,
+        currency: "INR",
+        status: "authorized"
+      }),
+      capture: async () => {
+        throw new Error("Capture failed");
+      }
+    }
+  });
   const failedCapture = await verifyPaymentFn.handler({
     httpMethod: "POST",
     headers: { origin: TRUSTED_ORIGIN, "x-nf-client-connection-ip": "10.0.0.3" },
@@ -386,6 +433,18 @@ test("verify-payment requires captured status, persists atomically, and decremen
 
   let supaInsertedPayload = null;
   const stockRpcCalls = [];
+  security.createRazorpayClient = () => ({
+    payments: {
+      fetch: async () => ({
+        id: rzpPaymentId,
+        order_id: rzpOrderId,
+        amount: 19900,
+        currency: "INR",
+        status: "captured"
+      }),
+      capture: async () => ({ status: "captured" })
+    }
+  });
   global.fetch = async (url, opts) => {
     if (String(url).includes("/rest/v1/rpc/check_rate_limit")) {
       return { ok: true, status: 200, json: async () => true };
@@ -395,13 +454,6 @@ test("verify-payment requires captured status, persists atomically, and decremen
     }
     if (String(url).includes("/rest/v1/pending_orders") && opts.method === "DELETE") {
       return { ok: true, status: 204, json: async () => null };
-    }
-    if (url.startsWith("https://api.razorpay.com/v1/payments/")) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ id: rzpPaymentId, order_id: rzpOrderId, amount: 19900, currency: "INR", status: "captured" })
-      };
     }
     if (url.includes("/rest/v1/orders") && opts.method === "GET") {
       return { ok: true, status: 200, json: async () => [] };
@@ -436,6 +488,7 @@ test("verify-payment requires captured status, persists atomically, and decremen
     assert.equal(supaInsertedPayload.user_id, "cust-uuid-1");
     assert.deepEqual(stockRpcCalls, [{ p_slug: "star-promise-necklace", p_qty: 1 }]);
   } finally {
+    security.createRazorpayClient = prevCreateRzpClient;
     global.fetch = prevFetch;
     process.env.RAZORPAY_KEY_ID = prevId;
     process.env.RAZORPAY_KEY_SECRET = prevSec;
@@ -1044,6 +1097,7 @@ test("Oversell or stock decrement failures patch [OVERSELL REVIEW] tracking_note
   const prevResend = process.env.RESEND_API_KEY;
   const prevNotify = process.env.ORDER_NOTIFICATION_EMAIL;
   const prevFetch = global.fetch;
+  const prevCreateRzpClient = security.createRazorpayClient;
 
   process.env.RAZORPAY_KEY_ID = TEST_KEY_ID;
   process.env.RAZORPAY_KEY_SECRET = TEST_SECRET;
@@ -1067,12 +1121,15 @@ test("Oversell or stock decrement failures patch [OVERSELL REVIEW] tracking_note
 
   let patchedNote = "";
   let emailPayload = null;
+  security.createRazorpayClient = () => ({
+    payments: {
+      fetch: async () => ({ id: "pay_OV1", order_id: "order_OV1", amount: 19900, currency: "INR", status: "captured" }),
+      capture: async () => ({ status: "captured" })
+    }
+  });
   global.fetch = async (url, opts) => {
     if (String(url).includes("/rest/v1/rpc/check_rate_limit")) return { ok: true, status: 200, json: async () => true };
     if (String(url).includes("/rest/v1/pending_orders")) return { ok: true, status: 200, json: async () => [] };
-    if (url.startsWith("https://api.razorpay.com/v1/payments/")) {
-      return { ok: true, status: 200, json: async () => ({ id: "pay_OV1", order_id: "order_OV1", amount: 19900, currency: "INR", status: "captured" }) };
-    }
     if (url.includes("/rest/v1/orders") && opts.method === "GET") return { ok: true, status: 200, json: async () => [] };
     if (url.includes("/rest/v1/orders") && opts.method === "POST") return { ok: true, status: 201, json: async () => ({}) };
     if (url.includes("/rest/v1/rpc/decrement_product_stock")) {
@@ -1106,6 +1163,7 @@ test("Oversell or stock decrement failures patch [OVERSELL REVIEW] tracking_note
     assert.ok(patchedNote.startsWith("[OVERSELL REVIEW]"));
     assert.ok(emailPayload.subject.startsWith("[OVERSELL REVIEW]"));
   } finally {
+    security.createRazorpayClient = prevCreateRzpClient;
     global.fetch = prevFetch;
     process.env.RAZORPAY_KEY_ID = prevId;
     process.env.RAZORPAY_KEY_SECRET = prevSec;

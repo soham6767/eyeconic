@@ -76,6 +76,8 @@ function isBlockedStaticPath(urlPath) {
 
 const LOCAL_FUNCTIONS = {
   "/.netlify/functions/public-config": require("./netlify/functions/public-config"),
+  "/api/create-order": require("./netlify/functions/razorpay-create-order"),
+  "/api/verify-payment": require("./netlify/functions/razorpay-verify-payment"),
   "/.netlify/functions/razorpay-create-order": require("./netlify/functions/razorpay-create-order"),
   "/.netlify/functions/razorpay-verify-payment": require("./netlify/functions/razorpay-verify-payment"),
   "/.netlify/functions/razorpay-webhook": require("./netlify/functions/razorpay-webhook"),
