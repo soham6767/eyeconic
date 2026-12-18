@@ -1,5 +1,4 @@
 /* Global Theme Styles for Eyeconic */
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Space+Grotesk:wght@400;500;600;700&family=Urbanist:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&display=swap');
 
 :root {
   --surface: #D7C6B4;
@@ -49,15 +48,25 @@
 body {
   font-family: 'Urbanist', -apple-system, BlinkMacSystemFont, 'IBM Plex Sans', 'Segoe UI', sans-serif;
   color: var(--foreground);
-  background:
-    radial-gradient(circle at 14% 16%, rgba(215, 198, 180, 0.14), transparent 38%),
-    radial-gradient(circle at 86% 74%, rgba(50, 25, 29, 0.55), transparent 46%),
-    linear-gradient(180deg, #3C181B 0%, #471D1F 48%, #32191D 100%);
-  background-attachment: fixed;
+  background-color: #3C181B;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   margin: 0;
+  position: relative;
+  isolation: isolate;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 14% 16%, rgba(215, 198, 180, 0.14), transparent 38%),
+    radial-gradient(circle at 86% 74%, rgba(50, 25, 29, 0.55), transparent 46%),
+    linear-gradient(180deg, #3C181B 0%, #471D1F 48%, #32191D 100%);
 }
 
 .font-editorial {
@@ -73,7 +82,7 @@ body {
 }
 
 .font-inter {
-  font-family: 'Inter', sans-serif;
+  font-family: var(--font-ibm-plex-sans-base);
 }
 
 /* Theme utility classes */
@@ -158,16 +167,42 @@ input[type="checkbox"].accent-primary:checked::before {
   pointer-events: none;
 }
 
-/* Subtle shimmer placeholder for lazy-loaded jewellery photography */
+/* Shimmer & fade placeholder for lazy-loaded jewellery photography & page skeletons */
 @keyframes shimmerBg {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
 }
 
-.img-shimmer {
-  background: linear-gradient(90deg, #E4D5C5 25%, #EEE2D4 50%, #E4D5C5 75%);
+.img-shimmer,
+.skeleton-block {
+  background: linear-gradient(90deg, #DCCBB9 25%, #EFE5D8 50%, #DCCBB9 75%);
   background-size: 200% 100%;
-  animation: shimmerBg 1.6s infinite linear;
+  animation: shimmerBg 1.4s infinite linear;
+}
+
+/* Stop GPU animation as soon as the real image finishes decoding */
+.img-shimmer.img-loaded {
+  animation: none !important;
+  background: #E4D5C5 !important;
+}
+
+.img-shimmer img.img-fade {
+  opacity: 0;
+  transition: opacity 0.28s ease-out, transform 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.img-shimmer img.img-fade.is-loaded {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .img-shimmer,
+  .skeleton-block {
+    animation: none;
+  }
+  .img-shimmer img.img-fade {
+    transition: none;
+  }
 }
 
 /* Product Card Hover Effect */

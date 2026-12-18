@@ -15,10 +15,16 @@
   <link rel="shortcut icon" type="image/jpeg" href="/assets/eyeconic-logo.jpg">
   <link rel="apple-touch-icon" href="/assets/eyeconic-logo.jpg">
 
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://inolzqwmaewoqmocyynt.supabase.co" crossorigin>
+  <link rel="preconnect" href="https://cdn.xpress.site" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Urbanist:wght@400;500;600;700&display=swap">
+
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" integrity="sha384-iw3OoTErCYJJB9mCa8LNS2hbsQ7M3C0EpIsO/H5+EGAkPGc6rk+V8i04oW/K5xq0" crossorigin="anonymous" referrerpolicy="no-referrer">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.css" integrity="sha384-gAPqlBuTCdtVcYt9ocMOYWrnBZ4XSL6q+4eXqwNycOr4iFczhNKtnYhF3NEXJM51" crossorigin="anonymous">
-  <link rel="stylesheet" href="/tailwind.css?v=8">
-  <link rel="stylesheet" href="/styles.css?v=8">
+  <link rel="stylesheet" href="/tailwind.css?v=9">
+  <link rel="stylesheet" href="/styles.css?v=9">
 </head>
 <body class="bg-background text-foreground min-h-screen flex flex-col">
 
@@ -42,7 +48,7 @@
             </button>
             <a href="/" data-link class="cursor-pointer group flex items-center gap-3.5">
               <div class="flex items-center justify-start overflow-hidden p-0.5">
-                <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-16 w-16 md:h-20 md:w-20 rounded-full object-cover ring-2 ring-[#B09D8F]/90 shadow-[0_6px_22px_rgba(0,0,0,0.45)] group-hover:scale-[1.04] transition-transform duration-200">
+                <img src="/assets/eyeconic-logo.webp" alt="eyeconic" width="80" height="80" decoding="async" fetchpriority="high" class="h-16 w-16 md:h-20 md:w-20 rounded-full object-cover ring-2 ring-[#B09D8F]/90 shadow-[0_6px_22px_rgba(0,0,0,0.45)] group-hover:scale-[1.04] transition-transform duration-200">
               </div>
               <div class="flex items-center">
                 <span class="font-editorial italic text-[24px] leading-none text-[#EEE2D4] tracking-wide">eyeconic</span>
@@ -126,7 +132,7 @@
           </button>
 
           <a href="/" data-link class="cursor-pointer flex items-center gap-2">
-            <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-14 w-14 rounded-full object-cover ring-2 ring-[#B09D8F]/85 shadow-md">
+            <img src="/assets/eyeconic-logo.webp" alt="eyeconic" width="56" height="56" decoding="async" fetchpriority="high" class="h-14 w-14 rounded-full object-cover ring-2 ring-[#B09D8F]/85 shadow-md">
             <span class="font-editorial italic text-[19px] text-[#EEE2D4] tracking-wide">eyeconic</span>
           </a>
 
@@ -230,7 +236,7 @@
             <div class="flex flex-col lg:flex-row w-full lg:flex-1 lg:min-w-0 items-center lg:items-start gap-8 lg:gap-10 xl:gap-12">
               <div class="flex flex-col items-center lg:items-start shrink-0">
                 <a href="/" data-link class="mb-2 lg:mb-0 inline-block">
-                  <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-40 w-40 rounded-full object-cover ring-2 ring-[#B09D8F] shadow-md">
+                  <img src="/assets/eyeconic-logo.webp" alt="eyeconic" width="160" height="160" loading="lazy" decoding="async" class="h-40 w-40 rounded-full object-cover ring-2 ring-[#B09D8F] shadow-md">
                 </a>
                 <p class="text-xs font-ibm-plex-sans text-[#D7C6B4]/85 mt-3 text-center lg:text-left max-w-[200px]">Anti-tarnish everyday jewellery crafted for effortless shine.</p>
               </div>
@@ -283,7 +289,7 @@
   <aside id="mobileMenu" class="fixed top-0 left-0 h-full w-80 max-w-[85vw] bg-[#EEE2D4] z-50 shadow-2xl transform -translate-x-full transition-transform duration-300 flex flex-col border-r border-border">
     <div class="flex items-center justify-between px-6 py-4 border-b border-border bg-[#D7C6B4]">
       <a href="/" data-link class="cursor-pointer">
-        <img src="/assets/eyeconic-logo.jpg" alt="eyeconic" class="h-24 w-24 rounded-full object-cover ring-2 ring-[#471D1F]/60 shadow-sm">
+        <img src="/assets/eyeconic-logo.webp" alt="eyeconic" width="96" height="96" loading="lazy" decoding="async" class="h-24 w-24 rounded-full object-cover ring-2 ring-[#471D1F]/60 shadow-sm">
       </a>
       <button id="closeMobileMenu" aria-label="Close mobile menu" class="p-1 text-muted hover:text-foreground cursor-pointer">
         <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.25" class="w-7 h-7">
@@ -402,9 +408,8 @@
     <span id="toastMessage">Done</span>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.js" integrity="sha384-2UI1PfnXFjVMQ7/ZDEF70CR943oH3v6uZrFQGGqJYlvhh4g6z6uVktxYbOlAczav" crossorigin="anonymous"></script>
-  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
-  <script src="/data.js?v=8"></script>
-  <script src="/app.js?v=8"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/swiper@11.2.10/swiper-bundle.min.js" integrity="sha384-2UI1PfnXFjVMQ7/ZDEF70CR943oH3v6uZrFQGGqJYlvhh4g6z6uVktxYbOlAczav" crossorigin="anonymous"></script>
+  <script defer src="/data.js?v=9"></script>
+  <script defer src="/app.min.js?v=9"></script>
 </body>
 </html>

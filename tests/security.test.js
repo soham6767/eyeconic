@@ -1573,3 +1573,65 @@ test("v3 security hardening: create-order binds JWT email, contact fails closed 
     else process.env.TURNSTILE_SECRET_KEY = prevTsSec;
   }
 });
+
+test("Performance optimization & CSP-safe skeleton loader contracts pass", async () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, "../public/index.html"), "utf8");
+  assert.ok(indexHtml.includes('rel="preconnect" href="https://fonts.googleapis.com"'));
+  assert.ok(indexHtml.includes('rel="preconnect" href="https://fonts.gstatic.com" crossorigin'));
+  assert.ok(indexHtml.includes('rel="preconnect" href="https://inolzqwmaewoqmocyynt.supabase.co" crossorigin'));
+  assert.ok(indexHtml.includes('rel="preconnect" href="https://cdn.xpress.site" crossorigin'));
+  assert.ok(indexHtml.includes("fonts.googleapis.com/css2?family=IBM+Plex+Sans"));
+  assert.equal(indexHtml.includes("Space+Grotesk"), false);
+  assert.equal(indexHtml.includes('<script src="https://checkout.razorpay.com/v1/checkout.js"></script>'), false);
+  assert.ok(indexHtml.includes('<script defer src="/data.js?v=9"></script>'));
+  assert.ok(indexHtml.includes('<script defer src="/app.min.js?v=9"></script>'));
+  assert.ok(indexHtml.includes("/assets/eyeconic-logo.webp"));
+
+  const stylesCss = fs.readFileSync(path.join(__dirname, "../public/styles.css"), "utf8");
+  assert.equal(stylesCss.includes("@import"), false);
+  assert.equal(stylesCss.includes("background-attachment: fixed"), false);
+  assert.ok(stylesCss.includes("body::before"));
+  assert.ok(stylesCss.includes(".skeleton-block"));
+  assert.ok(stylesCss.includes(".img-shimmer.img-loaded"));
+  assert.ok(stylesCss.includes(".img-shimmer img.img-fade.is-loaded"));
+  assert.ok(stylesCss.includes("prefers-reduced-motion"));
+
+  const appJs = fs.readFileSync(path.join(__dirname, "../public/app.js"), "utf8");
+  assert.ok(appJs.includes('CATALOG_CACHE_KEY = "eyeconic_catalog_cache_v1"'));
+  assert.ok(appJs.includes("PRODUCT_SELECT_COLS"));
+  assert.ok(appJs.includes("hydrateCatalogFromCache"));
+  assert.ok(appJs.includes("loadRazorpaySdk"));
+  assert.ok(appJs.includes("wireImageSkeletons"));
+  assert.ok(appJs.includes("renderProductCardSkeleton"));
+  assert.ok(appJs.includes('fetchpriority="high"'));
+  assert.ok(appJs.includes('decoding="async"'));
+  assert.ok(appJs.includes("products?is_active=eq.true&select=${PRODUCT_SELECT_COLS}"));
+  assert.equal(appJs.includes("products?is_active=eq.true&select=*"), false);
+  assert.equal(/<[^>]*\bonload\s*=/.test(appJs), false);
+
+  const minJsPath = path.join(__dirname, "../public/app.min.js");
+  assert.ok(fs.existsSync(minJsPath), "Expected built public/app.min.js");
+  assert.ok(fs.statSync(minJsPath).size < fs.statSync(path.join(__dirname, "../public/app.js")).size * 0.78);
+
+  const webpPath = path.join(__dirname, "../public/assets/eyeconic-logo.webp");
+  assert.ok(fs.existsSync(webpPath), "Expected compressed WebP logo");
+  assert.ok(fs.statSync(webpPath).size < 15000);
+
+  const netlifyToml = fs.readFileSync(path.join(__dirname, "../netlify.toml"), "utf8");
+  assert.ok(netlifyToml.includes('command = "npm run build"'));
+  assert.ok(netlifyToml.includes('for = "/assets/*"'));
+  assert.ok(netlifyToml.includes("max-age=31536000, immutable"));
+  assert.ok(netlifyToml.includes("stale-while-revalidate=86400"));
+  assert.ok(netlifyToml.includes("max-age=0, must-revalidate"));
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  try {
+    const jsRes = await httpGet(port, "/app.min.js");
+    assert.equal(jsRes.status, 200);
+    const webpRes = await httpGet(port, "/assets/eyeconic-logo.webp");
+    assert.equal(webpRes.status, 200);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

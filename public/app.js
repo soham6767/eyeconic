@@ -44,6 +44,11 @@
   const SUPABASE_URL = "https://inolzqwmaewoqmocyynt.supabase.co";
   const SUPABASE_KEY = "sb_publishable_J5416kZxGoNm542sBRSBzw_u9yHXa7f";
   const PRODUCT_IMAGES_BUCKET = "product-images";
+  const FALLBACK_PRODUCT_IMAGE = "/assets/eyeconic-logo.webp";
+  const CATALOG_CACHE_KEY = "eyeconic_catalog_cache_v1";
+  const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
+  const PRODUCT_SELECT_COLS =
+    "id,slug,name,price,original_price,stock,primary_category,extra_categories,audience,themes,images,is_active,is_new,material,sizing,description,care_note,created_at";
   const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
   const ALLOWED_IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 
@@ -149,6 +154,7 @@
   let catalogProducts = [];
   let catalogLoaded = false;
   let catalogLoadPromise = null;
+  let catalogSnapshotSig = "";
 
   const adminState = {
     activeTab: "inventory",
@@ -236,7 +242,7 @@
 
   function sanitizeImageUrl(url) {
     const raw = String(url || "").trim();
-    if (!raw) return "/assets/eyeconic-logo.jpg";
+    if (!raw) return FALLBACK_PRODUCT_IMAGE;
     if (raw.startsWith("/")) return raw;
     try {
       const parsed = new URL(raw);
@@ -245,7 +251,7 @@
         return parsed.href;
       }
     } catch {}
-    return "/assets/eyeconic-logo.jpg";
+    return FALLBACK_PRODUCT_IMAGE;
   }
 
   const CSP_IMAGE_ALLOWED_HOSTS = new Set(["inolzqwmaewoqmocyynt.supabase.co", "cdn.xpress.site"]);
@@ -341,7 +347,7 @@
         ? [raw.image]
         : [];
     const images = rawImgs.map(sanitizeImageUrl).filter(Boolean);
-    if (images.length === 0) images.push("/assets/eyeconic-logo.jpg");
+    if (images.length === 0) images.push(FALLBACK_PRODUCT_IMAGE);
 
     const categoriesSet = new Set([primaryCategory]);
     extraCategories.forEach((c) => {
@@ -409,13 +415,49 @@
     };
   }
 
+  function buildCatalogSignature(list) {
+    return list
+      .map((p) => `${p.slug}:${p.price}:${p.originalPrice || ""}:${p.stock}:${p.isNew ? 1 : 0}:${p.image}`)
+      .join("|");
+  }
+
+  function hydrateCatalogFromCache() {
+    try {
+      const raw = sessionStorage.getItem(CATALOG_CACHE_KEY);
+      if (!raw) return false;
+      const parsed = safeJsonParseLocal(raw, null);
+      if (!parsed || !Array.isArray(parsed.rows) || parsed.rows.length === 0 || Date.now() - parsed.ts > CATALOG_CACHE_TTL_MS) {
+        return false;
+      }
+      catalogProducts = parsed.rows.map((row, i) => normalizeProductRow(row, i));
+      catalogSnapshotSig = buildCatalogSignature(catalogProducts);
+      catalogLoaded = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function saveCatalogCache(rows) {
+    try {
+      if (Array.isArray(rows) && rows.length > 0) {
+        sessionStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ ts: Date.now(), rows }));
+      }
+    } catch {}
+  }
+
   async function fetchLiveCatalog(force = false) {
     if (catalogLoadPromise && !force) return catalogLoadPromise;
+    if (force) {
+      try {
+        sessionStorage.removeItem(CATALOG_CACHE_KEY);
+      } catch {}
+    }
 
     catalogLoadPromise = (async () => {
       try {
         const res = await fetch(
-          `${SUPABASE_URL}/rest/v1/products?is_active=eq.true&select=*&order=created_at.desc`,
+          `${SUPABASE_URL}/rest/v1/products?is_active=eq.true&select=${PRODUCT_SELECT_COLS}&order=created_at.desc`,
           {
             headers: {
               apikey: SUPABASE_KEY,
@@ -426,10 +468,30 @@
         if (res.ok) {
           const rows = await res.json().catch(() => null);
           if (Array.isArray(rows)) {
-            catalogProducts = rows.map((row, i) => normalizeProductRow(row, i));
+            const nextProducts = rows.map((row, i) => normalizeProductRow(row, i));
+            const nextSig = buildCatalogSignature(nextProducts);
+            const didChange = catalogLoaded && nextSig !== catalogSnapshotSig;
+            catalogProducts = nextProducts;
+            catalogSnapshotSig = nextSig;
             catalogLoaded = true;
+            saveCatalogCache(rows);
             updateCartBadges();
             updateWishlistBadges();
+            if (didChange && !force && appMain) {
+              const curPath = window.location.pathname.replace(/\/+$/, "") || "/";
+              const activeTag = document.activeElement ? document.activeElement.tagName : "";
+              const isEditing =
+                appMain.contains(document.activeElement) &&
+                ["INPUT", "TEXTAREA", "SELECT"].includes(activeTag);
+              const isCatalogRoute =
+                curPath === "/" ||
+                curPath === "/products" ||
+                curPath.startsWith("/products/") ||
+                curPath === "/wishlist";
+              if (isCatalogRoute && !isEditing) {
+                renderRoute();
+              }
+            }
             return catalogProducts;
           }
         }
@@ -438,6 +500,7 @@
       if (!catalogLoaded) {
         const fallback = Array.isArray(DATA.products) ? DATA.products : [];
         catalogProducts = fallback.map((row, i) => normalizeProductRow(row, i));
+        catalogSnapshotSig = buildCatalogSignature(catalogProducts);
         catalogLoaded = true;
         updateCartBadges();
         updateWishlistBadges();
@@ -446,6 +509,24 @@
     })();
 
     return catalogLoadPromise;
+  }
+
+  let razorpaySdkPromise = null;
+  function loadRazorpaySdk() {
+    if (window.Razorpay) return Promise.resolve();
+    if (razorpaySdkPromise) return razorpaySdkPromise;
+    razorpaySdkPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://checkout.razorpay.com/v1/checkout.js";
+      script.async = true;
+      script.onload = () => resolve();
+      script.onerror = () => {
+        razorpaySdkPromise = null;
+        reject(new Error("Could not load Razorpay Checkout. Please check your connection and try again."));
+      };
+      document.head.appendChild(script);
+    });
+    return razorpaySdkPromise;
   }
 
   async function ensureCatalogLoaded() {
@@ -2094,12 +2175,74 @@
     });
   }
 
-  function renderLoadingState(label = "Loading Eyeconic collection...") {
+  function wireImageSkeletons(root = appMain) {
+    if (!root) return;
+    root.querySelectorAll(".img-shimmer img").forEach((img) => {
+      const wrap = img.closest(".img-shimmer");
+      const markReady = () => {
+        img.classList.add("is-loaded");
+        if (wrap) wrap.classList.add("img-loaded");
+      };
+      if (img.complete && img.naturalWidth > 0) {
+        markReady();
+        return;
+      }
+      img.classList.add("img-fade");
+      img.addEventListener("load", markReady, { once: true });
+      img.addEventListener(
+        "error",
+        () => {
+          if (!img.dataset.fallbackApplied) {
+            img.dataset.fallbackApplied = "1";
+            img.src = FALLBACK_PRODUCT_IMAGE;
+          }
+          markReady();
+        },
+        { once: true }
+      );
+    });
+  }
+
+  function renderProductCardSkeleton() {
+    return `
+      <div class="rounded-xl border border-[#B09D8F]/40 bg-[#EEE2D4] overflow-hidden">
+        <div class="w-full aspect-[3/4] skeleton-block"></div>
+        <div class="p-3.5 space-y-2.5">
+          <div class="h-3.5 w-4/5 rounded skeleton-block"></div>
+          <div class="h-3 w-1/2 rounded skeleton-block"></div>
+          <div class="h-4 w-1/3 rounded skeleton-block mt-2"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderLoadingState(path = "/") {
+    if (String(path || "").startsWith("/products/")) {
+      appMain.innerHTML = `
+        <section class="bg-background py-6 md:py-10" aria-busy="true" aria-label="Loading product details">
+          <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+            <div class="lg:col-span-7 aspect-square sm:aspect-[4/4.3] rounded-lg skeleton-block"></div>
+            <div class="lg:col-span-5 bg-[#D7C6B4] border border-border rounded-lg p-6 md:p-8 space-y-4">
+              <div class="h-4 w-28 rounded skeleton-block"></div>
+              <div class="h-7 w-4/5 rounded skeleton-block"></div>
+              <div class="h-6 w-32 rounded skeleton-block"></div>
+              <div class="h-24 w-full rounded-lg skeleton-block"></div>
+              <div class="h-12 w-full rounded skeleton-block"></div>
+              <div class="h-12 w-full rounded skeleton-block"></div>
+            </div>
+          </div>
+        </section>
+      `;
+      return;
+    }
+
     appMain.innerHTML = `
-      <section class="bg-background py-20 px-4 text-center">
-        <div class="max-w-sm mx-auto rounded-2xl border border-[#B09D8F]/35 bg-[#32191D]/80 p-8 text-[#EEE2D4] space-y-3">
-          <i class="fas fa-spinner fa-spin text-2xl text-[#D7C6B4]"></i>
-          <p class="text-sm font-ibm-plex-sans text-[#D7C6B4]">${escapeHtml(label)}</p>
+      <section class="bg-background py-6 md:py-10" aria-busy="true" aria-label="Loading Eyeconic collection">
+        <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12 space-y-8">
+          <div class="h-40 md:h-52 rounded-2xl skeleton-block opacity-40"></div>
+          <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 lg:gap-6">
+            ${Array.from({ length: 8 }, renderProductCardSkeleton).join("")}
+          </div>
         </div>
       </section>
     `;
@@ -2134,7 +2277,7 @@
       <a href="/products/${encodeURIComponent(product.slug)}" data-link class="product-card block group rounded-xl border border-[#B09D8F]/55">
         <div class="relative overflow-hidden bg-[#E4D5C5]">
           <div class="relative w-full aspect-[3/4] overflow-hidden product-image-container img-shimmer">
-            <img src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" loading="lazy" class="product-image absolute inset-0 w-full h-full object-cover" ${getImageFrameAttrs(product.image)}>
+            <img src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" loading="lazy" decoding="async" fetchpriority="low" class="product-image absolute inset-0 w-full h-full object-cover" ${getImageFrameAttrs(product.image)}>
           </div>
           <div class="absolute top-2.5 left-2.5 flex flex-wrap gap-1.5 max-w-[calc(100%-3rem)] font-ibm-plex-sans font-semibold" data-product-badges>
             ${newBadge}${discountBadge}
@@ -2167,7 +2310,7 @@
         (cat) => `
           <div class="swiper-slide">
             <a href="/products?category=${encodeURIComponent(cat.slug)}" data-link class="group block relative rounded-2xl border border-[#B09D8F]/45 overflow-hidden shadow-[0_14px_34px_rgba(30,14,17,0.34)] hover:shadow-[0_22px_48px_rgba(30,14,17,0.5)] transition-all duration-300 h-[440px] img-shimmer">
-              <img src="${escapeHtml(cat.image)}" alt="${escapeHtml(cat.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500">
+              <img src="${escapeHtml(cat.image)}" alt="${escapeHtml(cat.name)}" loading="lazy" decoding="async" class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500">
               <div class="absolute inset-x-0 bottom-0 min-h-[200px] flex flex-col justify-end items-center text-center px-5 pb-6" style="background: linear-gradient(to top, rgba(50, 25, 29, 0.94) 0%, rgba(71, 29, 31, 0.82) 45%, rgba(71, 29, 31, 0.35) 75%, transparent 100%);">
                 <h3 class="text-[#EEE2D4] text-[20px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(cat.name)}</h3>
                 ${cat.subtitle ? `<p class="text-[#D7C6B4]/90 text-[13px] font-ibm-plex-sans font-normal mt-1 line-clamp-2">${escapeHtml(cat.subtitle)}</p>` : ""}
@@ -2183,7 +2326,7 @@
       .map(
         (cat) => `
           <a href="/products?category=${encodeURIComponent(cat.slug)}" data-link class="group block w-full relative rounded-xl border border-[#B09D8F]/45 overflow-hidden aspect-[3/4] shadow-[0_10px_24px_rgba(30,14,17,0.28)] img-shimmer">
-            <img src="${escapeHtml(cat.image)}" alt="${escapeHtml(cat.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+            <img src="${escapeHtml(cat.image)}" alt="${escapeHtml(cat.name)}" loading="lazy" decoding="async" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
             <div class="absolute inset-x-0 bottom-0 min-h-[115px] flex flex-col justify-end items-center text-center px-3 pb-4" style="background: linear-gradient(to top, rgba(50, 25, 29, 0.94) 0%, rgba(71, 29, 31, 0.78) 48%, rgba(71, 29, 31, 0.35) 78%, transparent 100%);">
               <h3 class="text-[#EEE2D4] text-[15px] sm:text-[18px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(cat.name)}</h3>
             </div>
@@ -2211,7 +2354,7 @@
             : `/products?audience=men&category=${encodeURIComponent(targetCat)}`;
         return `
           <a href="${href}" data-link class="group block relative rounded-2xl border border-[#B09D8F]/45 overflow-hidden aspect-[3/4] shadow-[0_12px_30px_rgba(30,14,17,0.34)] hover:shadow-[0_20px_44px_rgba(30,14,17,0.48)] transition-all duration-300 img-shimmer">
-            <img src="${escapeHtml(sub.image)}" alt="${escapeHtml(sub.fullName || sub.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+            <img src="${escapeHtml(sub.image)}" alt="${escapeHtml(sub.fullName || sub.name)}" loading="lazy" decoding="async" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
             <div class="absolute inset-x-0 bottom-0 min-h-[160px] flex flex-col justify-end items-center text-center px-4 pb-5" style="background: linear-gradient(to top, rgba(50, 25, 29, 0.95) 0%, rgba(71, 29, 31, 0.8) 50%, rgba(71, 29, 31, 0.25) 80%, transparent 100%);">
               <h3 class="text-[#EEE2D4] text-[16px] sm:text-[19px] font-ibm-plex-sans font-semibold leading-snug">${escapeHtml(sub.fullName || sub.name)}</h3>
               <p class="text-[#D7C6B4]/90 text-[11px] sm:text-[12px] font-ibm-plex-sans mt-1 line-clamp-2 hidden sm:block">${escapeHtml(sub.subtitle || "")}</p>
@@ -2255,7 +2398,7 @@
           (item) => `
             <a href="/products/${encodeURIComponent(item.slug)}" data-link class="group block rounded-xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-[0_12px_28px_rgba(30,14,17,0.3)] hover:-translate-y-1.5 transition-all duration-300">
               <div class="aspect-[3/4] overflow-hidden bg-[#E4D5C5] img-shimmer">
-                <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" ${getImageFrameAttrs(item.image)}>
+                <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" loading="lazy" decoding="async" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" ${getImageFrameAttrs(item.image)}>
               </div>
               <div class="p-2.5 sm:p-3.5 text-center bg-[#EEE2D4]">
                 <p class="text-[11px] sm:text-[13px] font-ibm-plex-sans font-medium text-[#32191D] truncate">${escapeHtml(item.name)}</p>
@@ -2284,14 +2427,14 @@
         : "Complete 3-piece curated look";
 
     const heroHighlightProduct = getProductBySlug("star-promise-necklace") || products[0] || null;
-    const ringsBannerImg = (getCategoryBySlug("rings") && getCategoryBySlug("rings").image) || "/assets/eyeconic-logo.jpg";
-    const braceletsBannerImg = (getCategoryBySlug("bracelets") && getCategoryBySlug("bracelets").image) || "/assets/eyeconic-logo.jpg";
+    const ringsBannerImg = (getCategoryBySlug("rings") && getCategoryBySlug("rings").image) || FALLBACK_PRODUCT_IMAGE;
+    const braceletsBannerImg = (getCategoryBySlug("bracelets") && getCategoryBySlug("bracelets").image) || FALLBACK_PRODUCT_IMAGE;
     const heroPrimaryCardHtml = heroHighlightProduct
       ? `<a href="/products/${encodeURIComponent(heroHighlightProduct.slug)}" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-xl aspect-[3/4] img-shimmer">
-           <img src="${escapeHtml(heroHighlightProduct.image)}" alt="${escapeHtml(heroHighlightProduct.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" ${getImageFrameAttrs(heroHighlightProduct.image)}>
+           <img src="${escapeHtml(heroHighlightProduct.image)}" alt="${escapeHtml(heroHighlightProduct.name)}" loading="eager" decoding="async" fetchpriority="high" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" ${getImageFrameAttrs(heroHighlightProduct.image)}>
          </a>`
       : `<a href="/products" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-xl aspect-[3/4] img-shimmer">
-           <img src="${escapeHtml((getCategoryBySlug("necklace") && getCategoryBySlug("necklace").image) || "/assets/eyeconic-logo.jpg")}" alt="Eyeconic Jewellery" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+           <img src="${escapeHtml((getCategoryBySlug("necklace") && getCategoryBySlug("necklace").image) || FALLBACK_PRODUCT_IMAGE)}" alt="Eyeconic Jewellery" loading="eager" decoding="async" fetchpriority="high" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
          </a>`;
 
     appMain.innerHTML = `
@@ -2329,10 +2472,10 @@
               ${heroPrimaryCardHtml}
               <div class="space-y-4">
                 <a href="/products?category=rings" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-lg aspect-square img-shimmer">
-                  <img src="${escapeHtml(ringsBannerImg)}" alt="Promise & Tulip Rings" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                  <img src="${escapeHtml(ringsBannerImg)}" alt="Promise & Tulip Rings" loading="eager" decoding="async" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
                 </a>
                 <a href="/products?category=bracelets" data-link class="group block rounded-2xl overflow-hidden border border-[#B09D8F]/45 bg-[#EEE2D4] shadow-lg aspect-square img-shimmer">
-                  <img src="${escapeHtml(braceletsBannerImg)}" alt="Bracelets" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                  <img src="${escapeHtml(braceletsBannerImg)}" alt="Bracelets" loading="eager" decoding="async" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
                 </a>
               </div>
             </div>
@@ -2468,6 +2611,7 @@
           });
 
           bundleCardsGridEl.innerHTML = renderBundleCardsHtml(activeBundle);
+          wireImageSkeletons(bundleCardsGridEl);
           const pricing = getBundlePricing(activeBundle);
           if (bundleTitleTextEl) bundleTitleTextEl.textContent = `${activeBundle.label} · 3 Matching Pieces`;
           if (bundleOfferNoteEl) {
@@ -2524,6 +2668,7 @@
         }
       });
     }
+    wireImageSkeletons(appMain);
   }
 
   // --- Products Listing View ---
@@ -2614,7 +2759,7 @@
         (state.audience === "men" && mensCollectionCategory && mensCollectionCategory.image) ||
         (state.audience === "women" && womensCollectionCategory && womensCollectionCategory.image) ||
         (coreCategories[1] && coreCategories[1].image) ||
-        "/assets/eyeconic-logo.jpg";
+        FALLBACK_PRODUCT_IMAGE;
 
       return { titleText, subtitleText, bannerImage };
     }
@@ -2753,7 +2898,7 @@
         <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-12">
           <!-- Collection Banner -->
           <div class="relative rounded-2xl border border-[#B09D8F]/35 bg-gradient-to-r from-[#32191D] via-[#471D1F] to-[#471D1F] px-6 py-8 md:py-10 mb-8 md:mb-10 overflow-hidden shadow-[0_18px_45px_rgba(30,14,17,0.38)]">
-            <img id="listingHeroImg" src="${escapeHtml(initialMeta.bannerImage)}" alt="${escapeHtml(initialMeta.titleText)}" class="absolute right-0 top-0 h-full w-1/2 object-cover opacity-20 mix-blend-luminosity pointer-events-none">
+            <img id="listingHeroImg" src="${escapeHtml(initialMeta.bannerImage)}" alt="${escapeHtml(initialMeta.titleText)}" decoding="async" fetchpriority="high" class="absolute right-0 top-0 h-full w-1/2 object-cover opacity-20 mix-blend-luminosity pointer-events-none">
             <div class="relative z-10 text-center max-w-3xl mx-auto">
               <span class="inline-block text-[10px] font-ibm-plex-sans uppercase tracking-[0.24em] text-[#D7C6B4] mb-2">Eyeconic Collection</span>
               <h1 id="listingHeroTitle" class="font-editorial italic font-semibold text-[34px] md:text-[46px] text-[#EEE2D4] tracking-[-0.01em] leading-tight">${escapeHtml(initialMeta.titleText)}</h1>
@@ -2956,6 +3101,7 @@
         emptyEl.classList.add("hidden");
         gridEl.className = "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 lg:gap-6";
         gridEl.innerHTML = list.map((p) => renderProductCard(p)).join("");
+        wireImageSkeletons(gridEl);
       }
 
       const labelParts = [`Showing ${list.length} product${list.length === 1 ? "" : "s"}`];
@@ -3092,21 +3238,21 @@
                   .map(
                     (imgUrl, idx) => `
                       <button type="button" data-pdp-thumb="${idx}" class="w-16 h-16 shrink-0 rounded border-2 ${idx === 0 ? "border-[#EEE2D4]" : "border-transparent hover:border-[#D7C6B4]/60"} overflow-hidden bg-[#E4D5C5] cursor-pointer transition-colors">
-                        <img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(product.name)} ${idx + 1}" class="w-full h-full object-cover" ${getImageFrameAttrs(imgUrl)}>
+                        <img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(product.name)} ${idx + 1}" loading="lazy" decoding="async" fetchpriority="low" class="w-full h-full object-cover" ${getImageFrameAttrs(imgUrl)}>
                       </button>
                     `
                   )
                   .join("")}
               </div>
 
-              <div class="relative flex-1 bg-[#E4D5C5] rounded-sm overflow-hidden aspect-square sm:aspect-[4/4.3] img-shimmer">
+              <div class="relative flex-1 bg-[#E4D5C5] rounded-sm overflow-hidden aspect-square sm:aspect-[4/4.3]">
                 <div id="pdpGallerySwiper" class="swiper w-full h-full touch-pan-y">
                   <div class="swiper-wrapper h-full">
                     ${galleryImages
                       .map(
                         (imgUrl, idx) => `
-                          <div class="swiper-slide w-full h-full overflow-hidden">
-                            <img ${idx === 0 ? 'id="pdpMainImage"' : ""} src="${escapeHtml(imgUrl)}" alt="${escapeHtml(product.name)} ${idx + 1}" class="w-full h-full object-cover select-none" ${getImageFrameAttrs(imgUrl)}>
+                          <div class="swiper-slide w-full h-full overflow-hidden img-shimmer">
+                            <img ${idx === 0 ? 'id="pdpMainImage"' : ""} src="${escapeHtml(imgUrl)}" alt="${escapeHtml(product.name)} ${idx + 1}" loading="${idx === 0 ? "eager" : "lazy"}" decoding="async" fetchpriority="${idx === 0 ? "high" : "auto"}" class="w-full h-full object-cover select-none" ${getImageFrameAttrs(imgUrl)}>
                           </div>
                         `
                       )
@@ -3395,6 +3541,7 @@
         navigateTo("/cart");
       });
     }
+    wireImageSkeletons(appMain);
   }
 
   // --- Cart View ---
@@ -3502,8 +3649,8 @@
       .map(
         ({ product, qty }) => `
           <div class="flex gap-4 py-5 border-b border-border items-center" data-cart-item>
-            <a href="/products/${encodeURIComponent(product.slug)}" data-link class="w-20 h-24 shrink-0 rounded overflow-hidden bg-[#E4D5C5]">
-              <img src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" class="w-full h-full object-cover" ${getImageFrameAttrs(product.image)}>
+            <a href="/products/${encodeURIComponent(product.slug)}" data-link class="w-20 h-24 shrink-0 rounded overflow-hidden bg-[#E4D5C5] img-shimmer">
+              <img src="${escapeHtml(product.image)}" alt="${escapeHtml(product.name)}" loading="lazy" decoding="async" class="w-full h-full object-cover" ${getImageFrameAttrs(product.image)}>
             </a>
             <div class="flex-1 min-w-0">
               <a href="/products/${encodeURIComponent(product.slug)}" data-link class="font-ibm-plex-sans font-medium text-sm text-foreground hover:text-primary line-clamp-2" data-cart-item-name>${escapeHtml(product.name)}</a>
@@ -3667,6 +3814,11 @@
       </section>
     `;
 
+    wireImageSkeletons(appMain);
+    if (loadCustomerSession()) {
+      loadRazorpaySdk().catch(() => {});
+    }
+
     const couponForm = document.getElementById("cartCouponForm");
     const couponInput = document.getElementById("cartCouponInput");
     const couponFeedback = document.getElementById("cartCouponFeedback");
@@ -3792,8 +3944,20 @@
         }
 
         if (!window.Razorpay) {
-          showCheckoutError("Razorpay checkout failed to load. Please refresh the page and try again.");
-          return;
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = "Loading Razorpay...";
+          }
+          try {
+            await loadRazorpaySdk();
+          } catch (err) {
+            showCheckoutError(err.message || "Razorpay checkout failed to load. Please refresh the page and try again.");
+            return;
+          }
+          if (!window.Razorpay) {
+            showCheckoutError("Razorpay checkout failed to load. Please refresh the page and try again.");
+            return;
+          }
         }
 
         if (submitBtn) {
@@ -4025,6 +4189,7 @@
         </div>
       </section>
     `;
+    wireImageSkeletons(appMain);
   }
 
   let cachedPublicConfig = null;
@@ -5118,7 +5283,7 @@
         const val = urlInput.value.trim();
         if (!val) return;
         const safe = sanitizeImageUrl(val);
-        if (!isCspAllowedImageUrl(val) || (safe === "/assets/eyeconic-logo.jpg" && !val.startsWith("/assets/eyeconic-logo.jpg"))) {
+        if (!isCspAllowedImageUrl(val) || (safe === FALLBACK_PRODUCT_IMAGE && !val.startsWith(FALLBACK_PRODUCT_IMAGE) && !val.startsWith("/assets/eyeconic-logo.jpg"))) {
           showToast("Only Supabase Storage (inolzqwmaewoqmocyynt.supabase.co), cdn.xpress.site, or /assets/... image URLs are allowed by site CSP.");
           return;
         }
@@ -5964,7 +6129,7 @@
     }
 
     if (!catalogLoaded) {
-      renderLoadingState();
+      renderLoadingState(path);
       await ensureCatalogLoaded();
     }
 
@@ -6236,7 +6401,12 @@
     document.getElementById("mobileSearchForm")
   );
 
-  ensureCatalogLoaded();
+  const hadWarmCatalogCache = hydrateCatalogFromCache();
+  if (hadWarmCatalogCache) {
+    fetchLiveCatalog(false);
+  } else {
+    ensureCatalogLoaded();
+  }
   updateCartBadges();
   updateWishlistBadges();
   updateHeaderAccountUI();
